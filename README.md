@@ -16,7 +16,7 @@ To check the mod from the root of this package, run `herdr-app check mods/git-re
 
 - **Changes** lists files with uncommitted changes. Click a file to read its diff. Use the checkboxes to choose which files to commit, enter a summary, and click **Commit**. You can also discard a file's changes or push outgoing commits to the configured remote.
 - **History** lets you inspect a past commit. Select the commit, then select one of its changed files to compare the versions before and after that commit.
-- **Unified** shows additions and deletions together. **Split** places the old and new versions side by side. Choose **Changes only** to focus on edits or **Full file** to read the surrounding code. In **Full file**, click the minimap to jump to the nearest change, or hold the left mouse button and drag up or down to scroll through the file.
+- **Unified** shows additions and deletions together. **Split** places the old and new versions side by side. Drag either column's vertical scrollbar to scroll both versions and keep corresponding lines aligned. Choose **Changes only** to focus on edits or **Full file** to read the surrounding code. In **Full file**, click the minimap to jump to the nearest change, or hold the left mouse button and drag up or down to scroll through the file.
 - Drag across text in either view to select and copy part of a line.
 
 ## Differences from the original 2code panel
@@ -26,7 +26,7 @@ To check the mod from the root of this package, run `herdr-app check mods/git-re
 | Opening the panel | Ctrl+Shift+G opens the diff in the 2code layout. | The shortcut opens a standalone overlay in your current Herdr layout. |
 | Diff context | Git shows its usual context around each change. The viewer caps a diff at 3,000 lines. | Switch between **Changes only** and **Full file** in both the working tree and commit history. The viewer remembers your choice and removes the 3,000-line cap. |
 | Navigating a file | Scroll through the diff to find an edit. | In **Full file**, a minimap marks additions, deletions, and the visible area. Click it to jump to the nearest change. |
-| Long lines in Split | Each column clips text at its edge. | Both columns scroll horizontally together. The divider and line numbers stay in place. |
+| Long lines in Split | Each column clips text at its edge. | Each column has a horizontal scrollbar. Drag either one to scroll both versions together. The divider and line numbers stay in place. |
 | Commit history | Selecting a commit replaces the commit list with its files. | Commits and files stay visible in two independently scrollable lists. Opening **History** selects the latest commit and its first changed file, if available. |
 | Selecting code | Click lines to attach review comments, then copy the queue for a coding agent. | Drag to select and copy text within a line. The comment editor, review queue, and agent export have been removed. |
 

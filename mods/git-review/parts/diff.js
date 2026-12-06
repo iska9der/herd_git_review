@@ -9,6 +9,7 @@ import { badge, checkbox } from "./changes.js";
 
 const ROW = 20;
 const MAP_HEIGHT = 144;
+const SCROLLBAR_WIDTH = 12;
 
 function changeMap(rows, split) {
   const marks = new Map();
@@ -56,7 +57,7 @@ export class Diff {
       if (this.mapWindow.top === top && this.mapWindow.height === height) return;
       this.mapWindow = { top, height }; cx.notify();
     });
-    this.splitWidth = 0;
+    this.splitColumnWidth = 0;
     this.offsetX = 0;
     const { cwd, on } = here();
     this.cwd = cwd; this.on = on;
@@ -98,6 +99,7 @@ export class Diff {
   showFile(f) {
     this.maps = null;
     this.minimapDragY = null;
+    this.splitDrag = null;
     this.contentWidth = 0;
     this.offsetX = 0;
     this.loadToken = {};
@@ -162,6 +164,7 @@ export class Diff {
 
   setView(view) {
     this.minimapDragY = null;
+    this.splitDrag = null;
     this.view = view; localStorage.setItem("view", view);
   }
 
@@ -228,7 +231,7 @@ export class Diff {
   }
 
   maxOffset() {
-    return Math.max(0, this.contentWidth - (this.splitWidth - 1) / 2 + 44);
+    return Math.max(0, this.contentWidth - this.splitColumnWidth + 44);
   }
 
   panSplit(x, cx) {
@@ -236,26 +239,28 @@ export class Diff {
     if (this.offsetX !== next) { this.offsetX = next; cx.notify(); }
   }
 
-  splitBar(th) {
-    const width = Math.max(1, this.splitWidth);
+  splitBar(side, th) {
+    const width = Math.max(1, this.splitColumnWidth);
     const max = this.maxOffset();
-    const thumb = Math.min(width, Math.max(18, width * width / (width + 2 * max)));
+    const thumb = Math.min(width, Math.max(18, width * width / (width + max)));
     const travel = width - thumb;
     const left = max ? this.offsetX / max * travel : 0;
     const move = (e, cx) => {
-      if (travel && e.local_position) this.panSplit((e.local_position.x / settings().zoom - this.grip) * max / travel, cx);
+      if (travel && e.local_position) this.panSplit((e.local_position.x / settings().zoom - this.splitDrag.grip) * max / travel, cx);
     };
-    return div().id("split-horizontal").relative().size_full()
+    return div().id("split-horizontal-" + side).relative().flex_1().min_w(0).h_full()
       .when(max > 0, el => el.bg(th.background)
         .child(div().absolute().top(2).left(left).w(thumb).h(6).rounded(3).bg(th.muted))
         .on_mouse_down("left", (e, cx) => {
+          if (!e.local_position) return;
           const x = e.local_position.x / settings().zoom;
-          this.grip = x >= left && x <= left + thumb ? x - left : thumb / 2;
+          this.splitDrag = { side, grip: x >= left && x <= left + thumb ? x - left : thumb / 2 };
           move(e, cx);
         }).on_window_mouse_move((e, cx) => {
-          if (e.pressed_button !== "left") this.grip = null;
-          if (this.grip != null) move(e, cx);
-        }).on_window_mouse_up("left", () => { this.grip = null; }));
+          if (this.splitDrag?.side !== side) return;
+          if (e.pressed_button === "left") move(e, cx);
+          else this.splitDrag = null;
+        }).on_window_mouse_up("left", () => { this.splitDrag = null; }));
   }
 
   close(cx) {
@@ -305,6 +310,9 @@ export class Diff {
     const font = settings().font_family ?? "JetBrains Mono";
     const marks = this.maps?.[this.view];
     const rail = marks?.length ? 28 : 0;
+    const splitView = this.view === "split";
+    const verticalBar = () => Scrollbar.vertical(splitView ? "diff-split" : "diff-unified")
+      .mode("always").viewport_from_layout().size_full();
     return v_flex().flex_1().min_h(0)
       .when(Boolean(this.images), (el) => el.child(h_flex().p(12).gap(12).items_start().border_b(1).border_color(th.border)
         .children([["before", t("before")], ["after", t("after")]].map(([k, label]) => v_flex().flex_1().min_w(0).gap(6)
@@ -312,23 +320,38 @@ export class Diff {
           .child(this.images[k] ? image(this.images[k].rel).w(this.images[k].w).h(this.images[k].h).flex_none() : div().h(60).text_color(th.dim).child("—"))))))
       .when(Boolean(this.note) && !this.images, (el) => el.child(div().p(16).text_color(th.dim).child(this.note)))
       .when(!this.note, (el) => el.child(div().flex_1().min_h(0).relative().font_family(font).text_size(12)
-        .child(this.view === "split"
-          ? div().id("split-viewport").absolute().inset_0().right(rail + 12).bottom(10).overflow_hidden()
+        .when(splitView, el => el.on_scroll_wheel((e, cx) => {
+          if (Math.abs(e.delta.x) > Math.abs(e.delta.y)) this.panSplit(this.offsetX - e.delta.x, cx);
+        }))
+        .child(splitView
+          ? div().id("split-viewport").absolute().inset_0().right(rail).bottom(10).overflow_hidden()
             .on_size_change((s, cx) => {
-              const width = s.width / settings().zoom;
-              if (this.splitWidth !== width) { this.splitWidth = width; this.offsetX = Math.min(this.offsetX, this.maxOffset()); cx.notify(); }
-            }).on_scroll_wheel((e, cx) => {
-              if (Math.abs(e.delta.x) > Math.abs(e.delta.y)) this.panSplit(this.offsetX - e.delta.x, cx);
+              const width = Math.max(0, (s.width / settings().zoom - 1) / 2 - SCROLLBAR_WIDTH);
+              if (this.splitColumnWidth !== width) {
+                this.splitColumnWidth = width;
+                this.offsetX = Math.min(this.offsetX, this.maxOffset());
+                this.splitDrag = null;
+                cx.notify();
+              }
             })
             .child(v_virtual_list("diff-split", this.split.length, ROW, (i) => `s:${i}`, (range) => this.split.slice(range.start, range.end).map((x) =>
             x.hunk ? div().w_full().px(10).h(ROW).flex_none().truncate().bg(th.raised).text_color(th.dim).child(x.hunk.text)
-              : h_flex().w_full().h(ROW).flex_none().child(this.splitCell(x.left, "left", th)).child(div().w(1).flex_none().h_full().bg(th.border)).child(this.splitCell(x.right, "right", th)))).track_scroll(this.scroll).absolute().inset_0())
+              : h_flex().w_full().h(ROW).flex_none()
+                .child(this.splitCell(x.left, "left", th)).child(div().w(SCROLLBAR_WIDTH).flex_none())
+                .child(div().w(1).flex_none().h_full().bg(th.border))
+                .child(this.splitCell(x.right, "right", th)).child(div().w(SCROLLBAR_WIDTH).flex_none()))).track_scroll(this.scroll).absolute().inset_0())
           // Nested flex leaves size_full() with no height here; pin to the box instead.
           : div().id("diff-x").absolute().inset_0().right(rail).bottom(10).overflow_x_scroll().child(div().w_full().min_w(Math.max(400, this.contentWidth + 120)).h_full()
             .child(v_virtual_list("diff-unified", this.rows.length, ROW, (i) => `u:${i}`, (range) => this.rows.slice(range.start, range.end).map((r) => this.lineRow(r, th))).track_scroll(this.scroll).size_full())))
-        .child(div().absolute().left(0).right(rail + 12).bottom(0).h(10).child(this.view === "split" ? this.splitBar(th) :
-          Scrollbar.horizontal("diff-x").mode("always").viewport_from_layout().size_full()))
-        .child(Scrollbar.vertical(this.view === "split" ? "diff-split" : "diff-unified").mode("always").viewport_from_layout().absolute().right(rail).top(0).bottom(10).w(12))
+        .child(div().absolute().left(0).right(rail + (splitView ? 0 : SCROLLBAR_WIDTH)).bottom(0).h(10).child(splitView
+          ? h_flex().size_full()
+            .child(this.splitBar("left", th)).child(div().w(SCROLLBAR_WIDTH).flex_none())
+            .child(div().w(1).flex_none().h_full().bg(th.border))
+            .child(this.splitBar("right", th)).child(div().w(SCROLLBAR_WIDTH).flex_none())
+          : Scrollbar.horizontal("diff-x").mode("always").viewport_from_layout().size_full()))
+        .when(splitView, el => el.child(div().id("split-left-scrollbar").absolute().left(this.splitColumnWidth)
+          .top(0).bottom(10).w(SCROLLBAR_WIDTH).child(verticalBar())))
+        .child(div().id("diff-right-scrollbar").absolute().right(rail).top(0).bottom(10).w(SCROLLBAR_WIDTH).child(verticalBar()))
         .when(rail > 0, el => el.child(this.minimap(th, marks)))));
   }
 
