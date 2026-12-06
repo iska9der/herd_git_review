@@ -6,7 +6,7 @@ Git Review opens the active terminal's working tree diff and commit history in a
 
 ## Where to make changes
 
-- `mods/git-review/main.js` connects the tab lifecycle to the `Diff` class. Within the mod directory, `lib/review-tabs.js` opens or resumes a review and returns to the originating terminal. `parts/diff.js` handles the Changes and History tabs, file selection, Unified and Split views, scrolling, and the minimap.
+- `mods/git-review/main.js` connects the tab lifecycle to the `Diff` class. Within the mod directory, `lib/review-tabs.js` opens or resumes a review and returns to the originating terminal. `parts/diff.js` handles the Changes and History tabs, file selection, Unified and Split views, and scrolling. `parts/minimap.js` draws the change markers and scrolls the active diff view.
 - `lib/changes.js` reads Git data, builds the rows for both diff views, and implements commit, discard, and push. `lib/git.js` runs Git commands and locates the active terminal's repository. When changing asynchronous loads, keep the checks that prevent a late response from replacing the currently selected file or commit.
 - Use Herdr components and the active theme's colors. Shared icons live in `icons/` and are loaded through `lib/ui.js`. Checkboxes and status badges live in `parts/changes.js`. For new labels, use `t()` and add entries to both the `en` and `zh` dictionaries in `lib/i18n.js`.
 - The directory name `git-review` is part of the command `mod.open:git-review`. The global Ctrl+Shift+G shortcut invokes this command. The Changes button in the user's `main-explorer` layout opens the same mod. The layout lives in the user's Herdr installation. [Shortcut configuration](keys.json)

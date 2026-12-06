@@ -6,25 +6,10 @@ import { git, here } from "../lib/git.js";
 import { readChanges, readBranchChanges, fileDiff, commitFileDiff, unifiedRows, splitRows, commit, discard, ahead, push, listBranches, history, commitFiles, isImage, imageVersions, imageSize, fit } from "../lib/changes.js";
 import { icon } from "../lib/ui.js";
 import { badge, checkbox } from "./changes.js";
+import { DiffMinimap } from "./minimap.js";
 
 const ROW = 20;
-const MAP_HEIGHT = 144;
 const SCROLLBAR_WIDTH = 12;
-
-function changeMap(rows, split) {
-  const marks = new Map();
-  rows.forEach((row, i) => {
-    const removed = split ? row.left?.kind === "-" : row.kind === "-";
-    const added = split ? row.right?.kind === "+" : row.kind === "+";
-    if (!added && !removed) return;
-    const y = Math.floor(i * MAP_HEIGHT / rows.length);
-    const mark = marks.get(y) ?? { y, row: i };
-    mark.added ||= added;
-    mark.removed ||= removed;
-    marks.set(y, mark);
-  });
-  return [...marks.values()];
-}
 
 function codeText(row, side) {
   // Markdown character references preserve spaces as literal text, including
@@ -43,20 +28,11 @@ function setSelectionColor(base, selection) {
 export class Diff {
   init(p, cx) {
     this.scroll = VirtualListScrollHandle.new();
-    this.mapWindow = { top: 0, height: 0 };
+    this.minimap = new DiffMinimap("diff-minimap", this.scroll, cx);
     const base = cx.theme();
     this.originalSelection = base.colors.selection;
     this.selectionColor = theme().accent.slice(0, 7) + "88";
     setSelectionColor(base, this.selectionColor);
-    cx.timer.every(100, cx => {
-      if (!this.maps?.[this.view]?.length) return;
-      const content = this.scroll.content_size().height, viewport = this.scroll.viewport_size().height;
-      if (!content || !viewport) return;
-      const height = Math.min(MAP_HEIGHT, Math.max(4, Math.round(MAP_HEIGHT * viewport / content)));
-      const top = Math.round((MAP_HEIGHT - height) * Math.min(1, this.scroll.offset().y / Math.max(1, content - viewport)));
-      if (this.mapWindow.top === top && this.mapWindow.height === height) return;
-      this.mapWindow = { top, height }; cx.notify();
-    });
     this.splitColumnWidth = 0;
     this.offsetX = 0;
     const { cwd, on } = p.root ? { cwd: p.root, on: p.on } : here();
@@ -135,8 +111,7 @@ export class Diff {
   }
 
   showFile(f) {
-    this.maps = null;
-    this.minimapDragY = null;
+    this.minimap.setRows([]);
     this.splitDrag = null;
     this.contentWidth = 0;
     this.offsetX = 0;
@@ -169,11 +144,11 @@ export class Diff {
         this.split = splitRows(this.rows);
         this.contentWidth = this.rows.reduce((width, row) => Math.max(width, row.text.length * 8 + 8), 0);
         this.offsetX = Math.min(this.offsetX, this.maxOffset());
-        this.maps = this.full ? { unified: changeMap(this.rows, false), split: changeMap(this.split, true) } : null;
       } else {
-        this.rows = []; this.split = []; this.maps = null;
+        this.rows = []; this.split = [];
         this.note = t(d.note === "binary" ? "binaryChanged" : d.note === "unreadable" ? "fileUnreadable" : "noTextDiff");
       }
+      this.minimap.setRows(this.view === "split" ? this.split : this.rows);
     } catch (e) { if (this.loadToken === token) this.note = `${t("diffUnreadable")}: ${e?.message ?? e}`; }
     cx.notify();
   }
@@ -212,7 +187,7 @@ export class Diff {
   }
 
   setView(view) {
-    this.minimapDragY = null;
+    this.minimap.setRows(view === "split" ? this.split : this.rows);
     this.splitDrag = null;
     this.view = view; setShared("git-review.view", view);
   }
@@ -327,47 +302,11 @@ export class Diff {
     }
   }
 
-  minimap(th, marks) {
-    return div().id("diff-minimap").absolute().top(3).right(1).w(25).h(MAP_HEIGHT)
-      .rounded(3).bg(th.raised).cursor_pointer().tooltip("Click to jump to a change or drag to scroll")
-      .child(div().absolute().left(0).right(0).top(this.mapWindow.top).h(this.mapWindow.height)
-        .rounded(2).bg(th.accent.slice(0, 7) + "35").border_1().border_color(th.accent))
-      .children(marks.flatMap(mark => {
-        const bars = [];
-        if (mark.removed) bars.push(div().absolute().top(mark.y).left(2).w(10).h(2).bg(th.ansi1));
-        if (mark.added) bars.push(div().absolute().top(mark.y).right(2).w(10).h(2).bg(th.ansi2));
-        return bars;
-      }))
-      .on_mouse_down("left", (e, cx) => {
-        if (!e.local_position) return;
-        const y = e.local_position.y / settings().zoom;
-        this.minimapDragY = y;
-        const near = marks.reduce((a, b) => Math.abs(a.y - y) <= Math.abs(b.y - y) ? a : b);
-        this.scroll.scroll_to_item(near.row, "center"); cx.notify();
-      })
-      .on_window_mouse_move((e, cx) => {
-        if (this.minimapDragY == null) return;
-        if (e.pressed_button !== "left") {
-          this.minimapDragY = null;
-          return;
-        }
-        const y = Math.max(0, Math.min(MAP_HEIGHT, e.local_position.y / settings().zoom));
-        if (y === this.minimapDragY) return;
-        this.minimapDragY = y;
-        const count = this.view === "split" ? this.split.length : this.rows.length;
-        const row = Math.min(count - 1, Math.floor(y / MAP_HEIGHT * count));
-        this.scroll.scroll_to_item(row, "center");
-        cx.notify();
-      })
-      .on_window_mouse_up("left", () => { this.minimapDragY = null; });
-  }
-
   diffBody(th) {
     if (this.tab === "changes" && !this.files.length) return div();
     if (!this.file) return div().p(16).text_color(th.dim).child(this.tab === "history" && !this.commit ? t("pickCommit") : t("selectFile"));
     const font = settings().font_family ?? "JetBrains Mono";
-    const marks = this.maps?.[this.view];
-    const rail = marks?.length ? 28 : 0;
+    const rail = this.minimap.railWidth;
     const splitView = this.view === "split";
     const verticalBar = () => Scrollbar.vertical(splitView ? "diff-split" : "diff-unified")
       .mode("always").viewport_from_layout().size_full();
@@ -410,7 +349,7 @@ export class Diff {
         .when(splitView, el => el.child(div().id("split-left-scrollbar").absolute().left(this.splitColumnWidth)
           .top(0).bottom(10).w(SCROLLBAR_WIDTH).child(verticalBar())))
         .child(div().id("diff-right-scrollbar").absolute().right(rail).top(0).bottom(10).w(SCROLLBAR_WIDTH).child(verticalBar()))
-        .when(rail > 0, el => el.child(this.minimap(th, marks)))));
+        .when(rail > 0, el => el.child(this.minimap.render(th).absolute().top(3).right(1)))));
   }
 
   fileRow(f, th, { selectable }) {

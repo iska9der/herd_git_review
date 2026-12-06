@@ -18,7 +18,8 @@ To check the mod from the root of this package, run `herdr-app check mods/git-re
 - **Changes** lists files with uncommitted changes. Click a file to read its diff. Use the checkboxes to choose which files to commit, enter a summary, and click **Commit**. You can also discard a file's changes or push outgoing commits to the configured remote.
 - Pick a local or fetched remote branch in the upper left. Both **Changes** and **History** follow your selection, and the active tab stays open. For a branch checked out in another working tree, **Changes** shows that tree's uncommitted files. For other branches it shows the cumulative committed diff since the common ancestor with your current branch. **History** lets you inspect individual commits.
 - Browsing another branch is read-only. Select the branch marked **current** to commit, discard or push in the terminal's working tree.
-- **Unified** shows additions and deletions together. **Split** places the old and new versions side by side. Drag either column's vertical scrollbar to scroll both versions and keep corresponding lines aligned. Choose **Changes only** to focus on edits or **Full file** to read the surrounding code. In **Full file**, click the minimap to jump to the nearest change, or hold the left mouse button and drag up or down to scroll through the file.
+- **Unified** shows additions and deletions together. **Split** places the old and new versions side by side. Drag either column's vertical scrollbar to scroll both versions and keep corresponding lines aligned. Choose **Changes only** to focus on edits or **Full file** to read the surrounding code.
+- In **Changes** and **History**, the minimap marks additions and deletions in the displayed diff. Click it to jump to the nearest change, or hold the left mouse button and drag to scroll. **Changes only** maps the displayed hunks. **Full file** maps their positions across the whole file.
 - Drag across text in either view to select and copy part of a line.
 
 ## Differences from the original 2code panel
@@ -27,7 +28,7 @@ To check the mod from the root of this package, run `herdr-app check mods/git-re
 | --- | --- | --- |
 | Opening the panel | Ctrl+Shift+G opens the diff in the 2code layout. | The shortcut switches between the terminal and its working tree's review tab. |
 | Diff context | Git shows its usual context around each change. The viewer caps a diff at 3,000 lines. | Switch between **Changes only** and **Full file** in both the working tree and commit history. The viewer remembers your choice and removes the 3,000-line cap. |
-| Navigating a file | Scroll through the diff to find an edit. | In **Full file**, a minimap marks additions, deletions, and the visible area. Click it to jump to the nearest change. |
+| Navigating a file | Scroll through the diff to find an edit. | A minimap marks additions, deletions, and the visible area in both context modes. Click it to jump to the nearest change. |
 | Long lines in Split | Each column clips text at its edge. | Each column has a horizontal scrollbar. Drag either one to scroll both versions together. The divider and line numbers stay in place. |
 | Commit history | Selecting a commit replaces the commit list with its files. | Commits and files stay visible in two independently scrollable lists. Opening **History** selects the latest commit and its first changed file, if available. |
 | Selecting code | Click lines to attach review comments, then copy the queue for a coding agent. | Drag to select and copy text within a line. The comment editor, review queue, and agent export have been removed. |
