@@ -3,7 +3,7 @@ import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Popover, Sc
 import { theme, settings, shared, setShared, appHome } from "herdr";
 import { t } from "../lib/i18n.js";
 import { git, here } from "../lib/git.js";
-import { readChanges, fileDiff, commitFileDiff, unifiedRows, splitRows, commit, discard, ahead, push, historyBranches, history, commitFiles, isImage, imageVersions, imageSize, fit } from "../lib/changes.js";
+import { readChanges, readBranchChanges, fileDiff, commitFileDiff, unifiedRows, splitRows, commit, discard, ahead, push, listBranches, history, commitFiles, isImage, imageVersions, imageSize, fit } from "../lib/changes.js";
 import { icon } from "../lib/ui.js";
 import { badge, checkbox } from "./changes.js";
 
@@ -62,7 +62,7 @@ export class Diff {
     const { cwd, on } = p.root ? { cwd: p.root, on: p.on } : here();
     this.on = on;
     this.tab = p.tab === "history" ? "history" : "changes";
-    this.historyBranch = null;
+    this.selectedBranch = null;
     this.branchMenuOpen = false;
     this.view = (shared("git-review.view") ?? localStorage.getItem("view")) === "split" ? "split" : "unified";
     this.full = (shared("git-review.context") ?? localStorage.getItem("context")) === "full";
@@ -99,7 +99,7 @@ export class Diff {
         this.error = null;
       }
       if (this.tab === "history") {
-        const commits = await history(this.root, this.on, this.historyBranch?.ref);
+        const commits = await history(this.root, this.on, this.selectedBranch?.ref);
         if (this.reloadRequest !== request) return;
         this.commits = commits;
         if (commits.length && !commits.some(c => c.hash === this.commit?.hash)) this.pickCommit(commits[0], cx);
@@ -107,10 +107,18 @@ export class Diff {
           this.commit = null; this.commitFiles = []; this.loadingFiles = false; this.showFile(null);
         }
       } else {
-        const [{ files, hasHead }, outgoing] = await Promise.all([readChanges(this.root, this.on), ahead(this.root, this.on)]);
+        const branch = this.selectedBranch;
+        const [changes, outgoing] = await Promise.all([
+          branch ? readBranchChanges(this.root, this.on, branch.ref) : readChanges(this.root, this.on),
+          branch ? null : ahead(this.root, this.on)
+        ]);
         if (this.reloadRequest !== request) return;
-        this.files = files; this.hasHead = hasHead; this.ahead = outgoing;
-        for (const path of this.excluded) if (!files.some(f => f.path === path)) this.excluded.delete(path);
+        const { files, hasHead, comparison } = changes;
+        this.changesRoot = changes.root ?? this.root;
+        this.comparison = comparison; this.files = files; this.hasHead = hasHead; this.ahead = outgoing;
+        if (!branch) {
+          for (const path of this.excluded) if (!files.some(f => f.path === path)) this.excluded.delete(path);
+        }
         const selected = this.file && files.find(f => f.path === this.file.path);
         if (selected && refresh) await this.openFile(selected, cx, true);
         else if (!selected) await this.openFile(files[0] ?? null, cx);
@@ -118,6 +126,9 @@ export class Diff {
     } catch (e) {
       if (this.reloadRequest !== request) return;
       this.error = String(e?.message ?? e);
+      if (this.tab === "changes") {
+        this.changesRoot = null; this.comparison = null; this.files = []; this.showFile(null);
+      }
     }
     if (this.reloadRequest === request) this.reloadRequest = null;
     cx.notify();
@@ -140,16 +151,17 @@ export class Diff {
     cx.notify();
     if (!f) return;
     try {
+      const root = this.commit ? this.root : this.changesRoot;
+      const tip = this.commit?.hash ?? this.comparison?.tip;
+      const base = this.commit ? null : this.comparison?.base;
       let images = null;
       if (isImage(f.path) && !this.on) {
         const cacheRel = "mods/git-review/.cache/diff", cacheDir = `${appHome()}/${cacheRel}`;
-        images = this.commit
-          ? await imageVersions(this.root, cacheDir, cacheRel, f, `${this.commit.hash}^`, this.commit.hash)
-          : await imageVersions(this.root, cacheDir, cacheRel, f, "HEAD");
+        images = await imageVersions(root, cacheDir, cacheRel, f, base ?? (tip ? tip + "^" : "HEAD"), tip);
         for (const k of ["before", "after"]) if (images[k]) images[k] = { rel: images[k], ...fit(await imageSize(images[k]), 360, 220) };
         if (this.loadToken !== token) return;
       }
-      const d = this.commit ? await commitFileDiff(this.root, this.on, this.commit.hash, f, this.full) : await fileDiff(this.root, this.on, f, this.hasHead, this.full);
+      const d = tip ? await commitFileDiff(root, this.on, tip, f, this.full, base) : await fileDiff(root, this.on, f, this.hasHead, this.full);
       if (this.loadToken !== token) return;
       this.file = f; this.images = images; this.note = null;
       if (d.lines) {
@@ -166,9 +178,10 @@ export class Diff {
     cx.notify();
   }
 
-  setTab(tab, cx, branch = this.historyBranch) {
-    if (this.tab === tab && this.historyBranch?.ref === branch?.ref) return;
-    this.historyBranch = branch;
+  setTab(tab, cx, branch = this.selectedBranch) {
+    if (this.tab === tab && this.selectedBranch?.ref === branch?.ref) return;
+    this.selectedBranch = branch;
+    this.changesRoot = null; this.comparison = null; this.files = []; this.ahead = null; this.confirm = null;
     this.reloadRequest = null; this.commits = []; this.loadingFiles = false;
     if (this.root) this.error = null;
     this.tab = tab; this.commit = null; this.commitFiles = []; this.showFile(null);
@@ -213,9 +226,13 @@ export class Diff {
     cx.notify();
   }
 
-  // Git changes from the dialog, then a reload; errors show in the footer.
+  get canEditChanges() {
+    return this.tab === "changes" && !this.selectedBranch && Boolean(this.changesRoot);
+  }
+
+  // Only the terminal's own working tree offers commit, discard and push.
   act(cx, work, failKey) {
-    if (this.busy || !this.root) return;
+    if (this.busy || !this.canEditChanges) return;
     this.busy = true; this.error = null;
     cx.spawn(async (cx) => {
       try { await work(); }
@@ -232,18 +249,21 @@ export class Diff {
     this.act(cx, async () => {
       await commit(this.root, this.on, picked.flatMap((f) => (f.from ? [f.from, f.path] : [f.path])), all, summary, body);
       this.summary.set_value(""); this.body.set_value(""); this.excluded = new Set();
-      if (this.tab === "changes") this.showFile(null);
+      if (this.canEditChanges) this.showFile(null);
     }, "commitFailed");
   }
 
   doDiscard(f, cx) {
+    if (!this.canEditChanges) return;
     if (this.confirm !== f.path) { this.confirm = f.path; cx.notify(); return; }
     this.confirm = null;
-    this.act(cx, async () => { await discard(this.root, this.on, f, this.hasHead); if (this.tab === "changes" && this.file?.path === f.path) this.showFile(null); }, "discardFailed");
+    const hasHead = this.hasHead;
+    this.act(cx, async () => { await discard(this.root, this.on, f, hasHead); if (this.canEditChanges && this.file?.path === f.path) this.showFile(null); }, "discardFailed");
   }
 
   doPush(cx) {
-    this.act(cx, () => push(this.root, this.on, this.ahead.upstream), "pushFailed");
+    const upstream = this.ahead?.upstream;
+    this.act(cx, () => push(this.root, this.on, upstream), "pushFailed");
   }
 
   lineRow(r, th) {
@@ -343,6 +363,7 @@ export class Diff {
   }
 
   diffBody(th) {
+    if (this.tab === "changes" && !this.files.length) return div();
     if (!this.file) return div().p(16).text_color(th.dim).child(this.tab === "history" && !this.commit ? t("pickCommit") : t("selectFile"));
     const font = settings().font_family ?? "JetBrains Mono";
     const marks = this.maps?.[this.view];
@@ -411,17 +432,23 @@ export class Diff {
   }
 
   changesList(th) {
+    const editable = this.canEditChanges;
+    const noCommonCommit = this.comparison && !this.comparison.base;
+    const hasFileList = Boolean(this.changesRoot && !noCommonCommit);
     const picked = this.files.filter((f) => !this.excluded.has(f.path)).length;
     const all = picked === this.files.length ? true : picked === 0 ? false : "some";
     const ok = Boolean(this.summary.value().trim() && picked && !this.busy);
     const field = (child) => div().w_full().px(10).rounded(6).border_1().border_color(th.input).bg(th.background).on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(child);
     return v_flex().size_full()
       .child(h_flex().h(36).flex_none().px(10).gap(8).items_center().border_b(1).border_color(th.border)
-        .when(this.files.length > 0, (el) => el.child(checkbox("inc-all", all, th, (cx) => { this.excluded = this.excluded.size ? new Set() : new Set(this.files.map((f) => f.path)); cx.notify(); })))
-        .child(div().text_size(12).text_color(th.muted).child(t("changedFiles", { count: this.files.length }))))
-      .child(v_flex().id("dlg-files").flex_1().min_h(0).py(4).overflow_y_scrollbar().children(this.files.map((f) => this.fileRow(f, th, { selectable: true })))
-        .when(!this.files.length, (el) => el.child(div().p(10).text_size(12).text_color(th.dim).child(t("noChanges")))))
-      .child(v_flex().flex_none().p(10).gap(6).border_t(1).border_color(th.border)
+        .when(editable && this.files.length > 0, (el) => el.child(checkbox("inc-all", all, th, (cx) => { this.excluded = this.excluded.size ? new Set() : new Set(this.files.map((f) => f.path)); cx.notify(); })))
+        .child(div().text_size(12).text_color(th.muted).child(hasFileList ? t("changedFiles", { count: this.files.length }) : t("files"))))
+      .when(this.selectedBranch && hasFileList, el => el.child(div().px(10).py(5).text_size(12).text_color(th.muted)
+        .child(this.comparison ? t("branchComparison", { branch: this.branch }) : t("worktreeChanges"))))
+      .child(v_flex().id("dlg-files").flex_1().min_h(0).py(4).overflow_y_scrollbar().children(this.files.map((f) => this.fileRow(f, th, { selectable: editable })))
+        .when(!this.files.length && !this.error, el => el.child(div().p(10).text_size(12).text_color(th.dim)
+          .child(t(!this.changesRoot ? "loadingChanges" : noCommonCommit ? "noCommonCommit" : "noChanges")))))
+      .when(editable, el => el.child(v_flex().flex_none().p(10).gap(6).border_t(1).border_color(th.border)
         .child(div().text_size(11).font_semibold().text_color(th.dim).child(t("commitSection").toUpperCase()))
         .child(field(Input.new(this.summary).h(30).text_size(12).text_color(th.foreground)))
         .child(field(Textarea.new(this.body).py(6).text_size(12).text_color(th.foreground)))
@@ -430,11 +457,11 @@ export class Diff {
           .when(this.ahead.count > 0, (el) => el.child(div().id("dlg-push").h(30).px(12).flex().items_center().gap(5).rounded(6).border_1().border_color(th.input).cursor_pointer()
             .text_size(12).hover((s) => s.bg(th.hover)).on_click((_e, cx) => this.doPush(cx)).child(icon("arrow-up", 13)).child(t("pushCount", { count: this.ahead.count }))))
           .child(div().id("dlg-commit").h(30).px(14).flex().items_center().rounded(6).bg(ok ? th.solid : th.raised).text_color(ok ? th.solid_foreground : th.dim).text_size(12)
-            .when(ok, (e) => e.cursor_pointer()).on_click((_e, cx) => this.doCommit(cx)).child(this.busy ? t("committing") : t("commit")))));
+            .when(ok, (e) => e.cursor_pointer()).on_click((_e, cx) => this.doCommit(cx)).child(this.busy ? t("committing") : t("commit"))))));
   }
 
   historyList(th) {
-    const commits = v_flex().id("dlg-commits-" + (this.historyBranch?.ref ?? "HEAD")).flex_1().min_h(0).py(4).overflow_y_scrollbar()
+    const commits = v_flex().id("dlg-commits-" + (this.selectedBranch?.ref ?? "HEAD")).flex_1().min_h(0).py(4).overflow_y_scrollbar()
       .children(this.commits.map((c) => v_flex().id(`c-${c.hash}`).flex_none().mx(4).px(8).py(6).gap(2).rounded(4).cursor_pointer()
         .when(this.commit?.hash === c.hash, el => el.bg(th.selected)).hover(s => s.bg(th.hover))
         .on_click((_e, cx) => this.pickCommit(c, cx))
@@ -463,7 +490,7 @@ export class Diff {
       cx.spawn(async cx => {
         try {
           const [current, branches] = await Promise.all([
-            git(this.root, ["branch", "--show-current"], this.on), historyBranches(this.root, this.on)
+            git(this.root, ["branch", "--show-current"], this.on), listBranches(this.root, this.on)
           ]);
           if (this.branchRequest !== request) return;
           if (!current.ok) throw new Error(current.err);
@@ -481,7 +508,7 @@ export class Diff {
 
   branchPicker(th) {
     if (!this.branch) return icon("git-branch", 14).text_color(th.muted);
-    const selected = this.tab === "history" ? this.historyBranch : null;
+    const selected = this.selectedBranch;
     const trigger = h_flex().id("browse-branch").h(28).max_w(220).px(6).gap(6).items_center().rounded(5)
       .cursor_pointer().hover(s => s.bg(th.hover)).tooltip(t("browseBranch"))
       .child(icon("git-branch", 14).text_color(th.muted))
@@ -491,7 +518,7 @@ export class Diff {
       const active = branch?.ref === selected?.ref, name = branch?.name ?? this.branch;
       return h_flex().id("browse-" + (branch?.ref ?? "HEAD")).h(28).flex_none().px(7).gap(6).items_center().rounded(4)
         .cursor_pointer().when(active, el => el.bg(th.selected)).hover(s => s.bg(th.hover)).tooltip(name)
-        .on_click((_e, cx) => { this.setBranchMenu(false, cx); this.setTab("history", cx, branch); })
+        .on_click((_e, cx) => { this.setBranchMenu(false, cx); this.setTab(this.tab, cx, branch); })
         .child(div().flex_1().min_w(0).truncate().child(name))
         .when(!branch, el => el.child(div().text_size(11).text_color(th.dim).child(t("branchCurrent"))))
         .when(active, el => el.child(icon("check", 13).text_color(th.accent)));

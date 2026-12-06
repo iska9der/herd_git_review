@@ -76,10 +76,11 @@ export async function fileDiff(root, on, file, hasHead, full = false) {
   return diff;
 }
 
-// A commit's diff of one file.
-export async function commitFileDiff(root, on, hash, file, full = false) {
+// Compare a commit to its parent, or two explicit revisions for a branch review.
+export async function commitFileDiff(root, on, hash, file, full = false, base = null) {
   const paths = file.from ? [file.from, file.path] : [file.path];
-  const r = await exec("git", [...READ, "show", hash, "--format=", contextFlag(full), "--find-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--", ...paths], { cwd: root, on });
+  const revisions = base ? ["diff", base, hash] : ["show", hash, "--format="];
+  const r = await exec("git", [...READ, ...revisions, contextFlag(full), "--find-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--", ...paths], { cwd: root, on });
   if (r.code !== 0) throw new Error(r.stderr);
   const diff = hunks(r.stdout, file.binary);
   if (full && diff.note === "empty" && file.status !== "D") {
@@ -158,12 +159,40 @@ export async function push(root, on, upstream) {
   if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
 }
 
-export async function historyBranches(root, on) {
+export async function listBranches(root, on) {
   const r = await git(root, ["for-each-ref", "--format=%(refname)%09%(refname:short)%09%(symref)", "refs/heads/", "refs/remotes/"], on);
   if (!r.ok) throw new Error(r.err);
   return r.out.split(/\r?\n/).filter(Boolean).map(line => line.split("\t"))
     .filter(([ref, , symref]) => !(symref && ref.startsWith("refs/remotes/")))
     .map(([ref, name]) => ({ ref, name }));
+}
+
+// A checked-out local branch owns its index and files. Other refs have only commits.
+export async function readBranchChanges(root, on, ref) {
+  if (ref.startsWith("refs/heads/")) {
+    const list = await git(root, ["worktree", "list", "--porcelain", "-z"], on);
+    if (!list.ok) throw new Error(list.err);
+    for (const record of list.out.split("\0\0")) {
+      const fields = record.split("\0");
+      if (!fields.includes("branch " + ref) || fields.some(field => field.startsWith("prunable"))) continue;
+      const path = fields[0].slice("worktree ".length);
+      return { root: path, ...await readChanges(path, on) };
+    }
+  }
+  const [tip, head] = await Promise.all([
+    git(root, ["rev-parse", "--verify", ref + "^{commit}"], on),
+    git(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], on)
+  ]);
+  if (!tip.ok) throw new Error(tip.err);
+  if (!head.ok && head.err) throw new Error(head.err);
+  let base = null;
+  if (head.ok) {
+    const ancestor = await exec("git", ["merge-base", head.out, tip.out], { cwd: root, on });
+    if (ancestor.code === 0) base = ancestor.stdout.trim();
+    else if (ancestor.code !== 1) throw new Error(ancestor.stderr || ancestor.stdout);
+  }
+  const files = base ? await commitFiles(root, on, tip.out, base) : [];
+  return { root, files, comparison: { base, tip: tip.out } };
 }
 
 // The last commits: [{ hash, short, subject, author, when }].
@@ -177,23 +206,32 @@ export async function history(root, on, ref = "HEAD", count = 200) {
 }
 
 // A commit's files: [{ path, from?, status, add, del, binary }].
-export async function commitFiles(root, on, hash) {
-  const names = await git(root, ["show", hash, "--format=", "--name-status", "--find-renames", "-z"], on);
-  const nums = await git(root, ["show", hash, "--format=", "--numstat", "--find-renames", "-z"], on);
-  const stats = {};
+export async function commitFiles(root, on, hash, base = null) {
+  const revisions = base ? ["diff", base, hash] : ["show", hash, "--format="];
+  const [names, nums] = await Promise.all(["--name-status", "--numstat"].map(format =>
+    git(root, [...revisions, format, "--find-renames", "-z", "--"], on)));
+  if (!names.ok || !nums.ok) throw new Error(names.err || nums.err);
+  const stats = new Map();
   const np = nums.out.split("\0");
   for (let i = 0; i < np.length; i++) {
-    const [a, d, path] = np[i].split("\t");
-    if (a === undefined || d === undefined) continue;
+    const match = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(np[i]);
+    if (!match) continue;
+    const [, a, d, path] = match;
     const name = path || np[(i += 2)];
-    if (name) stats[name] = { add: Number(a) || 0, del: Number(d) || 0, binary: a === "-" };
+    if (name) stats.set(name, { add: Number(a) || 0, del: Number(d) || 0, binary: a === "-" });
   }
   const out = [], parts = names.out.split("\0").filter((x) => x !== "");
   for (let i = 0; i < parts.length; i++) {
     const code = parts[i];
     if (!/^[A-Z]/.test(code)) continue;
-    if (code[0] === "R" || code[0] === "C") { const from = parts[++i], path = parts[++i]; out.push({ path, from, status: "R", ...(stats[path] ?? { add: 0, del: 0 }) }); }
-    else { const path = parts[++i]; out.push({ path, status: code[0] === "A" ? "A" : code[0] === "D" ? "D" : "M", ...(stats[path] ?? { add: 0, del: 0 }) }); }
+    const status = code[0];
+    if (status === "R" || status === "C") {
+      const from = parts[++i], path = parts[++i];
+      out.push({ path, from, status: "R", ...(stats.get(path) ?? { add: 0, del: 0 }) });
+    } else {
+      const path = parts[++i];
+      out.push({ path, status: status === "A" || status === "D" ? status : "M", ...(stats.get(path) ?? { add: 0, del: 0 }) });
+    }
   }
   return out;
 }
