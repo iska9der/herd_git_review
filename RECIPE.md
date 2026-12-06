@@ -1,27 +1,15 @@
 # Git Review
 
-Git Review открывается поверх текущего терминала Herdr. В одном окне можно просматривать рабочие изменения и историю коммитов, сравнивать версии файла и переходить к изменениям по миникарте.
+Review uncommitted changes and browse commit history in a Herdr overlay, with unified or side-by-side diffs.
 
-![Git Review в режиме Split](preview.png)
+![Git Review showing a side-by-side diff](preview.png)
 
-## Интерфейс
+## Installation
 
-В Changes слева отображаются изменённые файлы. В History список коммитов расположен над файлами выбранного коммита. Обе области прокручиваются независимо. Справа находится diff в цветах текущей темы.
+1. Copy `mods/git-review/` into `~/.config/herdr-app/mods/`.
+2. Merge the shortcut from `keys.json` into the `global` section of `~/.config/herdr-app/keys.json`.
+3. Press **Ctrl+Shift+G** in a Herdr terminal inside a Git repository.
 
-## Поведение
+To check the mod, run `herdr-app check mods/git-review` from the package root.
 
-Ctrl+Shift+G открывает и закрывает окно. Changes only показывает изменённые строки, Full file показывает весь файл с подсветкой. Unified выводит общий diff, Split ставит старую и новую версии рядом. Разделитель остаётся по центру при горизонтальной прокрутке. В Full file миникарта отмечает добавления, удаления и видимую область. Щелчок по карте перемещает просмотр к ближайшему изменению.
-
-Можно выделить мышью и скопировать часть строки. В Changes доступны выбор файлов для коммита, отмена изменений и push.
-
-## Состав
-
-Мод находится в mods/git-review, привязка клавиш в keys.json. Он использует нативные компоненты Herdr, Git и файлы открытого проекта. Push обращается к настроенному Git remote. Для превью изображений используются sh, mkdir и cp. Мод основан на панели diff из AkaraChen/2code, ревизия 32260e7. Уведомления авторов и лицензии компонентов находятся в каталоге мода.
-
-## Установка
-
-Распакуйте архив. Скопируйте папку mods/git-review в ~/.config/herdr-app/mods/. Добавьте запись из keys.json в секцию global своего файла ~/.config/herdr-app/keys.json, сохранив остальные привязки. Если сочетание уже занято, выберите другое. Мод работает в текущем макете.
-
-## Проверка
-
-Из каталога пакета выполните `herdr-app check mods/git-review`. После установки откройте терминал в Git-репозитории и нажмите Ctrl+Shift+G. В History выберите коммит и файл, затем включите Full file и Split. На длинной строке обе версии должны оставаться видны, а щелчок по отметке миникарты должен перемещать список строк.
+Adapted from AkaraChen’s [original 2code diff panel](https://github.com/AkaraChen/2code/blob/32260e7496f162ff20a9f230de8de721b35a2853/mods/2code/parts/diff.js).
