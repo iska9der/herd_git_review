@@ -97,6 +97,7 @@ export class Diff {
 
   showFile(f) {
     this.maps = null;
+    this.minimapDragY = null;
     this.contentWidth = 0;
     this.offsetX = 0;
     this.loadToken = {};
@@ -160,6 +161,7 @@ export class Diff {
   }
 
   setView(view) {
+    this.minimapDragY = null;
     this.view = view; localStorage.setItem("view", view);
   }
 
@@ -265,7 +267,7 @@ export class Diff {
 
   minimap(th, marks) {
     return div().id("diff-minimap").absolute().top(3).right(1).w(25).h(MAP_HEIGHT)
-      .rounded(3).bg(th.raised).cursor_pointer().tooltip("Jump to a change")
+      .rounded(3).bg(th.raised).cursor_pointer().tooltip("Click to jump to a change or drag to scroll")
       .child(div().absolute().left(0).right(0).top(this.mapWindow.top).h(this.mapWindow.height)
         .rounded(2).bg(th.accent.slice(0, 7) + "35").border_1().border_color(th.accent))
       .children(marks.flatMap(mark => {
@@ -275,10 +277,27 @@ export class Diff {
         return bars;
       }))
       .on_mouse_down("left", (e, cx) => {
+        if (!e.local_position) return;
         const y = e.local_position.y / settings().zoom;
+        this.minimapDragY = y;
         const near = marks.reduce((a, b) => Math.abs(a.y - y) <= Math.abs(b.y - y) ? a : b);
         this.scroll.scroll_to_item(near.row, "center"); cx.notify();
-      });
+      })
+      .on_window_mouse_move((e, cx) => {
+        if (this.minimapDragY == null) return;
+        if (e.pressed_button !== "left") {
+          this.minimapDragY = null;
+          return;
+        }
+        const y = Math.max(0, Math.min(MAP_HEIGHT, e.local_position.y / settings().zoom));
+        if (y === this.minimapDragY) return;
+        this.minimapDragY = y;
+        const count = this.view === "split" ? this.split.length : this.rows.length;
+        const row = Math.min(count - 1, Math.floor(y / MAP_HEIGHT * count));
+        this.scroll.scroll_to_item(row, "center");
+        cx.notify();
+      })
+      .on_window_mouse_up("left", () => { this.minimapDragY = null; });
   }
 
   diffBody(th) {

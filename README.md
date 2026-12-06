@@ -16,7 +16,7 @@ To check the mod from the root of this package, run `herdr-app check mods/git-re
 
 - **Changes** lists files with uncommitted changes. Click a file to read its diff. Use the checkboxes to choose which files to commit, enter a summary, and click **Commit**. You can also discard a file's changes or push outgoing commits to the configured remote.
 - **History** lets you inspect a past commit. Select the commit, then select one of its changed files to compare the versions before and after that commit.
-- **Unified** shows additions and deletions together. **Split** places the old and new versions side by side. Choose **Changes only** to focus on edits or **Full file** to read the surrounding code. In **Full file**, click a marker on the minimap to jump to a change.
+- **Unified** shows additions and deletions together. **Split** places the old and new versions side by side. Choose **Changes only** to focus on edits or **Full file** to read the surrounding code. In **Full file**, click the minimap to jump to the nearest change, or hold the left mouse button and drag up or down to scroll through the file.
 - Drag across text in either view to select and copy part of a line.
 
 ## Differences from the original 2code panel
