@@ -31,6 +31,8 @@ After editing the mod, run `herdr-app check mods/git-review` to verify loading a
 - When changing how the overlay opens, test Ctrl+Shift+G and the Changes button if the `main-explorer` layout is available. Use a test repository when exercising commit, discard, or push.
 - Before finishing, run `git diff --check`. Report which checks passed and which UI interactions you could not verify.
 
-Document user-facing behavior changes in the README and the relevant section of the recipe. [README.md](README.md) · [RECIPE.md](RECIPE.md)
+Document controls and user-facing behavior changes in the [README](README.md).
+
+The [recipe](RECIPE.md) is the catalog entry for people deciding whether to install Git Review. Keep it to a brief overview, a preview, basic setup, and credit to the original author. Update it only when one of those details changes.
 
 When describing the mod's origins, credit AkaraChen and retain the reference to the original 2code diff panel at revision `32260e7`. Third-party notices are included with the mod. [NOTICE](mods/git-review/NOTICE)
