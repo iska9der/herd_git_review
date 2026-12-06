@@ -1,6 +1,6 @@
 # Git Review for Herdr
 
-Git Review opens a diff viewer over your current Herdr terminal. You can inspect uncommitted changes and compare file revisions in a commit.
+Git Review opens the current terminal's working tree in its own Herdr tab. You can inspect uncommitted changes and compare file revisions in a commit.
 
 ![Git Review showing the old and new versions of a file side by side](preview.png)
 
@@ -8,12 +8,13 @@ Git Review opens a diff viewer over your current Herdr terminal. You can inspect
 
 1. Copy the [git-review folder](mods/git-review) into `~/.config/herdr-app/mods/` so that the manifest is at `~/.config/herdr-app/mods/git-review/mod.json`.
 2. In `~/.config/herdr-app/keys.json`, add `"ctrl-shift-g": "mod.open:git-review"` to the existing `global` object. If the file does not exist, copy the [supplied keys.json](keys.json). Choose another shortcut if you already use Ctrl+Shift+G.
-3. Open a Herdr terminal in a Git repository and press **Ctrl+Shift+G** to open Git Review. Press the shortcut again to close it.
+3. Open a Herdr terminal in a Git repository and press **Ctrl+Shift+G** to open Git Review. Press the shortcut again to return to the terminal that opened it.
 
 To check the mod from the root of this package, run `herdr-app check mods/git-review`.
 
 ## Reviewing changes
 
+- Press **Ctrl+Shift+G** in the terminal to resume the same review, including the selected file, commit and scroll position. The **Changes** button in the main-explorer layout opens the same tab. Each working tree has its own review in the current space. Close the tab to end that review.
 - **Changes** lists files with uncommitted changes. Click a file to read its diff. Use the checkboxes to choose which files to commit, enter a summary, and click **Commit**. You can also discard a file's changes or push outgoing commits to the configured remote.
 - Click the branch name in the upper left to open **History** for a local or fetched remote branch. Select a commit and file to inspect its diff. Browsing leaves your checkout and uncommitted changes intact. **Changes** always shows the working tree, and **History** remembers the branch you picked until you close Git Review.
 - **Unified** shows additions and deletions together. **Split** places the old and new versions side by side. Drag either column's vertical scrollbar to scroll both versions and keep corresponding lines aligned. Choose **Changes only** to focus on edits or **Full file** to read the surrounding code. In **Full file**, click the minimap to jump to the nearest change, or hold the left mouse button and drag up or down to scroll through the file.
@@ -23,7 +24,7 @@ To check the mod from the root of this package, run `herdr-app check mods/git-re
 
 | Feature | Original 2code panel at `32260e7` | Git Review |
 | --- | --- | --- |
-| Opening the panel | Ctrl+Shift+G opens the diff in the 2code layout. | The shortcut opens a standalone overlay in your current Herdr layout. |
+| Opening the panel | Ctrl+Shift+G opens the diff in the 2code layout. | The shortcut switches between the terminal and its working tree's review tab. |
 | Diff context | Git shows its usual context around each change. The viewer caps a diff at 3,000 lines. | Switch between **Changes only** and **Full file** in both the working tree and commit history. The viewer remembers your choice and removes the 3,000-line cap. |
 | Navigating a file | Scroll through the diff to find an edit. | In **Full file**, a minimap marks additions, deletions, and the visible area. Click it to jump to the nearest change. |
 | Long lines in Split | Each column clips text at its edge. | Each column has a horizontal scrollbar. Drag either one to scroll both versions together. The divider and line numbers stay in place. |

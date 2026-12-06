@@ -7,6 +7,7 @@ import { shared, setShared, exec, window } from "herdr";
 
 const MESSAGES = {
   en: {
+    gitReview: "Git Review",
     projects: "Projects",
     noProjects: "No projects yet. Click + to add a folder.",
     addProject: "Add project",
@@ -157,6 +158,7 @@ const MESSAGES = {
     deletePermanently: "Delete Permanently",
   },
   zh: {
+    gitReview: "Git 审阅",
     projects: "项目",
     noProjects: "暂无项目，点击 + 添加文件夹。",
     addProject: "添加项目",

@@ -1,6 +1,6 @@
 import { div, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Popover, Scrollbar, TextView, VirtualListScrollHandle, v_virtual_list, set_theme } from "gpui-base";
-import { props, theme, settings, shared, appHome, closeOverlay } from "herdr";
+import { theme, settings, shared, setShared, appHome } from "herdr";
 import { t } from "../lib/i18n.js";
 import { git, here } from "../lib/git.js";
 import { readChanges, fileDiff, commitFileDiff, unifiedRows, splitRows, commit, discard, ahead, push, historyBranches, history, commitFiles, isImage, imageVersions, imageSize, fit } from "../lib/changes.js";
@@ -59,13 +59,13 @@ export class Diff {
     });
     this.splitColumnWidth = 0;
     this.offsetX = 0;
-    const { cwd, on } = here();
-    this.cwd = cwd; this.on = on;
+    const { cwd, on } = p.root ? { cwd: p.root, on: p.on } : here();
+    this.on = on;
     this.tab = p.tab === "history" ? "history" : "changes";
     this.historyBranch = null;
     this.branchMenuOpen = false;
-    this.view = localStorage.getItem("view") === "split" ? "split" : "unified";
-    this.full = localStorage.getItem("context") === "full";
+    this.view = (shared("git-review.view") ?? localStorage.getItem("view")) === "split" ? "split" : "unified";
+    this.full = (shared("git-review.context") ?? localStorage.getItem("context")) === "full";
     this.files = []; this.excluded = new Set(); this.commits = []; this.commit = null; this.commitFiles = [];
     this.file = null; this.rows = []; this.split = []; this.note = null; this.images = null;
     this.ahead = { count: 0, upstream: null };
@@ -76,30 +76,44 @@ export class Diff {
     this.handle = cx.focus_handle();
     this.handle.focus();
     cx.spawn(async (cx) => {
-      const top = await git(cwd, ["rev-parse", "--show-toplevel"], on);
-      if (!top.ok) { this.error = t("notGit"); cx.notify(); return; }
-      this.root = top.out;
+      this.root = p.root;
+      if (!this.root) {
+        const top = await git(cwd, ["rev-parse", "--show-toplevel"], on);
+        if (!top.ok) { this.error = t("notGit"); cx.notify(); return; }
+        this.root = top.out;
+      }
       this.branch = (await git(this.root, ["branch", "--show-current"], on)).out || "HEAD";
       await this.reload(cx);
     });
   }
 
-  async reload(cx) {
+  async reload(cx, refresh = false) {
     if (!this.root) return;
     const request = this.reloadRequest = {};
     try {
+      if (refresh) {
+        const branch = await git(this.root, ["branch", "--show-current"], this.on);
+        if (this.reloadRequest !== request) return;
+        if (!branch.ok) throw new Error(branch.err);
+        this.branch = branch.out || "HEAD";
+        this.error = null;
+      }
       if (this.tab === "history") {
         const commits = await history(this.root, this.on, this.historyBranch?.ref);
         if (this.reloadRequest !== request) return;
         this.commits = commits;
         if (commits.length && !commits.some(c => c.hash === this.commit?.hash)) this.pickCommit(commits[0], cx);
+        if (!commits.length && this.commit) {
+          this.commit = null; this.commitFiles = []; this.loadingFiles = false; this.showFile(null);
+        }
       } else {
         const [{ files, hasHead }, outgoing] = await Promise.all([readChanges(this.root, this.on), ahead(this.root, this.on)]);
         if (this.reloadRequest !== request) return;
         this.files = files; this.hasHead = hasHead; this.ahead = outgoing;
         for (const path of this.excluded) if (!files.some(f => f.path === path)) this.excluded.delete(path);
-        if (this.file && !files.some(f => f.path === this.file.path)) this.showFile(null);
-        if (!this.file && files.length) await this.openFile(files[0], cx);
+        const selected = this.file && files.find(f => f.path === this.file.path);
+        if (selected && refresh) await this.openFile(selected, cx, true);
+        else if (!selected) await this.openFile(files[0] ?? null, cx);
       }
     } catch (e) {
       if (this.reloadRequest !== request) return;
@@ -119,29 +133,35 @@ export class Diff {
     this.file = f; this.rows = []; this.split = []; this.note = null; this.images = null;
   }
 
-  async openFile(f, cx) {
-    this.showFile(f);
+  async openFile(f, cx, keepPosition = false) {
+    if (keepPosition) this.loadToken = {};
+    else this.showFile(f);
     const token = this.loadToken;
     cx.notify();
     if (!f) return;
     try {
+      let images = null;
       if (isImage(f.path) && !this.on) {
         const cacheRel = "mods/git-review/.cache/diff", cacheDir = `${appHome()}/${cacheRel}`;
-        const images = this.commit
+        images = this.commit
           ? await imageVersions(this.root, cacheDir, cacheRel, f, `${this.commit.hash}^`, this.commit.hash)
           : await imageVersions(this.root, cacheDir, cacheRel, f, "HEAD");
         for (const k of ["before", "after"]) if (images[k]) images[k] = { rel: images[k], ...fit(await imageSize(images[k]), 360, 220) };
         if (this.loadToken !== token) return;
-        this.images = images;
       }
       const d = this.commit ? await commitFileDiff(this.root, this.on, this.commit.hash, f, this.full) : await fileDiff(this.root, this.on, f, this.hasHead, this.full);
       if (this.loadToken !== token) return;
+      this.file = f; this.images = images; this.note = null;
       if (d.lines) {
         this.rows = unifiedRows(d.lines).map((r, idx) => ({ ...r, idx }));
         this.split = splitRows(this.rows);
         this.contentWidth = this.rows.reduce((width, row) => Math.max(width, row.text.length * 8 + 8), 0);
+        this.offsetX = Math.min(this.offsetX, this.maxOffset());
         this.maps = this.full ? { unified: changeMap(this.rows, false), split: changeMap(this.split, true) } : null;
-      } else this.note = t(d.note === "binary" ? "binaryChanged" : d.note === "unreadable" ? "fileUnreadable" : "noTextDiff");
+      } else {
+        this.rows = []; this.split = []; this.maps = null;
+        this.note = t(d.note === "binary" ? "binaryChanged" : d.note === "unreadable" ? "fileUnreadable" : "noTextDiff");
+      }
     } catch (e) { if (this.loadToken === token) this.note = `${t("diffUnreadable")}: ${e?.message ?? e}`; }
     cx.notify();
   }
@@ -181,13 +201,13 @@ export class Diff {
   setView(view) {
     this.minimapDragY = null;
     this.splitDrag = null;
-    this.view = view; localStorage.setItem("view", view);
+    this.view = view; setShared("git-review.view", view);
   }
 
   setContext(full, cx) {
     if (this.full === full) return;
     this.full = full;
-    localStorage.setItem("context", full ? "full" : "changes");
+    setShared("git-review.context", full ? "full" : "changes");
     const file = this.file;
     if (file) cx.spawn(cx => this.openFile(file, cx));
     cx.notify();
@@ -505,9 +525,7 @@ export class Diff {
           .child(seg("context-full", t("fullFile"), this.full, (_e, cx) => this.setContext(true, cx))))
         .child(h_flex().p(3).gap(2).rounded(7).bg(th.raised)
           .child(seg("v-unified", t("unified"), this.view === "unified", (_e, cx) => { this.setView("unified"); cx.notify(); }, "rows"))
-          .child(seg("v-split", t("split"), this.view === "split", (_e, cx) => { this.setView("split"); cx.notify(); }, "columns")))
-        .child(div().id("close").size(26).flex().items_center().justify_center().rounded(6).cursor_pointer().text_color(th.dim).hover((s) => s.bg(th.hover))
-          .on_click(() => closeOverlay(props().overlay)).child(icon("x", 14))))
+          .child(seg("v-split", t("split"), this.view === "split", (_e, cx) => { this.setView("split"); cx.notify(); }, "columns"))))
       .child(h_flex().flex_1().min_h(0)
         .child(v_flex().w(360).flex_none().h_full().border_r(1).border_color(th.border)
           .child(this.tab === "changes" ? this.changesList(th) : this.historyList(th)))

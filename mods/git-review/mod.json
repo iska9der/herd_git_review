@@ -2,8 +2,7 @@
   "place": "none",
   "title": "Git Review",
   "overlay": {
-    "kind": "dialog",
-    "width": 0.92,
-    "height": 0.88
+    "kind": "popup",
+    "frame": "none"
   }
 }

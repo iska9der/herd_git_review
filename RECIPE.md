@@ -1,6 +1,6 @@
 # Git Review
 
-Review uncommitted changes and browse commit history in a Herdr overlay, with unified or side-by-side diffs.
+Review uncommitted changes and browse commit history in a dedicated Herdr tab, with unified or side-by-side diffs. Switch back to your terminal and resume the review where you left off.
 
 ![Git Review showing a side-by-side diff](preview.png)
 
