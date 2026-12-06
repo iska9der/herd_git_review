@@ -15,7 +15,7 @@ To check the mod from the root of this package, run `herdr-app check mods/git-re
 ## Reviewing changes
 
 - **Changes** lists files with uncommitted changes. Click a file to read its diff. Use the checkboxes to choose which files to commit, enter a summary, and click **Commit**. You can also discard a file's changes or push outgoing commits to the configured remote.
-- **History** lets you inspect a past commit. Select the commit, then select one of its changed files to compare the versions before and after that commit.
+- Click the branch name in the upper left to open **History** for a local or fetched remote branch. Select a commit and file to inspect its diff. Browsing leaves your checkout and uncommitted changes intact. **Changes** always shows the working tree, and **History** remembers the branch you picked until you close Git Review.
 - **Unified** shows additions and deletions together. **Split** places the old and new versions side by side. Drag either column's vertical scrollbar to scroll both versions and keep corresponding lines aligned. Choose **Changes only** to focus on edits or **Full file** to read the surrounding code. In **Full file**, click the minimap to jump to the nearest change, or hold the left mouse button and drag up or down to scroll through the file.
 - Drag across text in either view to select and copy part of a line.
 

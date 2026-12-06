@@ -1,9 +1,9 @@
 import { div, image } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Scrollbar, TextView, VirtualListScrollHandle, v_virtual_list, set_theme } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Popover, Scrollbar, TextView, VirtualListScrollHandle, v_virtual_list, set_theme } from "gpui-base";
 import { props, theme, settings, shared, appHome, closeOverlay } from "herdr";
 import { t } from "../lib/i18n.js";
 import { git, here } from "../lib/git.js";
-import { readChanges, fileDiff, commitFileDiff, unifiedRows, splitRows, commit, discard, ahead, push, history, commitFiles, isImage, imageVersions, imageSize, fit } from "../lib/changes.js";
+import { readChanges, fileDiff, commitFileDiff, unifiedRows, splitRows, commit, discard, ahead, push, historyBranches, history, commitFiles, isImage, imageVersions, imageSize, fit } from "../lib/changes.js";
 import { icon } from "../lib/ui.js";
 import { badge, checkbox } from "./changes.js";
 
@@ -62,6 +62,8 @@ export class Diff {
     const { cwd, on } = here();
     this.cwd = cwd; this.on = on;
     this.tab = p.tab === "history" ? "history" : "changes";
+    this.historyBranch = null;
+    this.branchMenuOpen = false;
     this.view = localStorage.getItem("view") === "split" ? "split" : "unified";
     this.full = localStorage.getItem("context") === "full";
     this.files = []; this.excluded = new Set(); this.commits = []; this.commit = null; this.commitFiles = [];
@@ -83,16 +85,27 @@ export class Diff {
   }
 
   async reload(cx) {
+    if (!this.root) return;
+    const request = this.reloadRequest = {};
     try {
-      const { files, hasHead } = await readChanges(this.root, this.on);
-      this.files = files; this.hasHead = hasHead;
-      for (const path of [...this.excluded]) if (!files.some((f) => f.path === path)) this.excluded.delete(path);
-      this.ahead = await ahead(this.root, this.on);
-      if (this.tab === "history" && !this.commits.length) this.commits = await history(this.root, this.on);
-      if (this.tab === "history" && !this.commit && this.commits.length) this.pickCommit(this.commits[0], cx);
-      if (this.tab === "changes" && this.file && !this.commit && !files.some((f) => f.path === this.file.path)) this.showFile(null);
-      if (this.tab === "changes" && !this.file && files.length) await this.openFile(files[0], cx);
-    } catch (e) { this.error = String(e?.message ?? e); }
+      if (this.tab === "history") {
+        const commits = await history(this.root, this.on, this.historyBranch?.ref);
+        if (this.reloadRequest !== request) return;
+        this.commits = commits;
+        if (commits.length && !commits.some(c => c.hash === this.commit?.hash)) this.pickCommit(commits[0], cx);
+      } else {
+        const [{ files, hasHead }, outgoing] = await Promise.all([readChanges(this.root, this.on), ahead(this.root, this.on)]);
+        if (this.reloadRequest !== request) return;
+        this.files = files; this.hasHead = hasHead; this.ahead = outgoing;
+        for (const path of this.excluded) if (!files.some(f => f.path === path)) this.excluded.delete(path);
+        if (this.file && !files.some(f => f.path === this.file.path)) this.showFile(null);
+        if (!this.file && files.length) await this.openFile(files[0], cx);
+      }
+    } catch (e) {
+      if (this.reloadRequest !== request) return;
+      this.error = String(e?.message ?? e);
+    }
+    if (this.reloadRequest === request) this.reloadRequest = null;
     cx.notify();
   }
 
@@ -133,8 +146,11 @@ export class Diff {
     cx.notify();
   }
 
-  setTab(tab, cx) {
-    if (this.tab === tab) return;
+  setTab(tab, cx, branch = this.historyBranch) {
+    if (this.tab === tab && this.historyBranch?.ref === branch?.ref) return;
+    this.historyBranch = branch;
+    this.reloadRequest = null; this.commits = []; this.loadingFiles = false;
+    if (this.root) this.error = null;
     this.tab = tab; this.commit = null; this.commitFiles = []; this.showFile(null);
     cx.spawn(async (cx) => { await this.reload(cx); });
     cx.notify();
@@ -195,14 +211,15 @@ export class Diff {
     const body = this.body.value().trim(), all = picked.length === this.files.length;
     this.act(cx, async () => {
       await commit(this.root, this.on, picked.flatMap((f) => (f.from ? [f.from, f.path] : [f.path])), all, summary, body);
-      this.summary.set_value(""); this.body.set_value(""); this.excluded = new Set(); this.showFile(null);
+      this.summary.set_value(""); this.body.set_value(""); this.excluded = new Set();
+      if (this.tab === "changes") this.showFile(null);
     }, "commitFailed");
   }
 
   doDiscard(f, cx) {
     if (this.confirm !== f.path) { this.confirm = f.path; cx.notify(); return; }
     this.confirm = null;
-    this.act(cx, async () => { await discard(this.root, this.on, f, this.hasHead); if (this.file?.path === f.path) this.showFile(null); }, "discardFailed");
+    this.act(cx, async () => { await discard(this.root, this.on, f, this.hasHead); if (this.tab === "changes" && this.file?.path === f.path) this.showFile(null); }, "discardFailed");
   }
 
   doPush(cx) {
@@ -397,13 +414,14 @@ export class Diff {
   }
 
   historyList(th) {
-    const commits = v_flex().id("dlg-commits").flex_1().min_h(0).py(4).overflow_y_scrollbar()
+    const commits = v_flex().id("dlg-commits-" + (this.historyBranch?.ref ?? "HEAD")).flex_1().min_h(0).py(4).overflow_y_scrollbar()
       .children(this.commits.map((c) => v_flex().id(`c-${c.hash}`).flex_none().mx(4).px(8).py(6).gap(2).rounded(4).cursor_pointer()
         .when(this.commit?.hash === c.hash, el => el.bg(th.selected)).hover(s => s.bg(th.hover))
         .on_click((_e, cx) => this.pickCommit(c, cx))
         .child(div().truncate().text_color(th.foreground).child(c.subject))
         .child(h_flex().gap(6).text_size(11).text_color(th.dim).child(div().font_family("JetBrains Mono").child(c.short)).child(div().truncate().child(`${c.author} · ${c.when}`)))))
-      .when(!this.commits.length, (el) => el.child(div().p(10).text_size(12).text_color(th.dim).child(t("noCommits"))));
+      .when(!this.commits.length && !this.error, el => el.child(div().p(10).text_size(12).text_color(th.dim)
+        .child(t(this.reloadRequest || !this.root ? "loadingCommits" : "noCommits"))));
     const files = v_flex().id("dlg-history-files-" + (this.commit?.hash ?? "empty")).flex_1().min_h(0).py(4).overflow_y_scrollbar()
       .children(this.commitFiles.map(f => this.fileRow(f, th, { selectable: false })))
       .when(this.commit && !this.loadingFiles && !this.commitFiles.length && !this.error,
@@ -416,6 +434,57 @@ export class Diff {
       .child(files);
   }
 
+  setBranchMenu(open, cx) {
+    this.branchMenuOpen = open;
+    const request = this.branchRequest = open ? {} : null;
+    if (open) {
+      this.branches = null;
+      this.branchError = null;
+      cx.spawn(async cx => {
+        try {
+          const [current, branches] = await Promise.all([
+            git(this.root, ["branch", "--show-current"], this.on), historyBranches(this.root, this.on)
+          ]);
+          if (this.branchRequest !== request) return;
+          if (!current.ok) throw new Error(current.err);
+          this.branch = current.out || "HEAD";
+          this.branches = branches.filter(b => b.ref !== "refs/heads/" + current.out);
+        } catch (e) {
+          if (this.branchRequest !== request) return;
+          this.branchError = String(e?.message ?? e);
+        }
+        cx.notify();
+      });
+    }
+    cx.notify();
+  }
+
+  branchPicker(th) {
+    if (!this.branch) return icon("git-branch", 14).text_color(th.muted);
+    const selected = this.tab === "history" ? this.historyBranch : null;
+    const trigger = h_flex().id("browse-branch").h(28).max_w(220).px(6).gap(6).items_center().rounded(5)
+      .cursor_pointer().hover(s => s.bg(th.hover)).tooltip(t("browseBranch"))
+      .child(icon("git-branch", 14).text_color(th.muted))
+      .child(div().min_w(0).truncate().font_semibold().child(selected?.name ?? this.branch))
+      .child(icon("chevron-down", 12).text_color(th.muted));
+    const row = branch => {
+      const active = branch?.ref === selected?.ref, name = branch?.name ?? this.branch;
+      return h_flex().id("browse-" + (branch?.ref ?? "HEAD")).h(28).flex_none().px(7).gap(6).items_center().rounded(4)
+        .cursor_pointer().when(active, el => el.bg(th.selected)).hover(s => s.bg(th.hover)).tooltip(name)
+        .on_click((_e, cx) => { this.setBranchMenu(false, cx); this.setTab("history", cx, branch); })
+        .child(div().flex_1().min_w(0).truncate().child(name))
+        .when(!branch, el => el.child(div().text_size(11).text_color(th.dim).child(t("branchCurrent"))))
+        .when(active, el => el.child(icon("check", 13).text_color(th.accent)));
+    };
+    return Popover.new("history-branches").open(this.branchMenuOpen)
+      .on_open_change((open, cx) => this.setBranchMenu(open, cx)).trigger(trigger)
+      .when(this.branchMenuOpen, el => el.content(v_flex().id("branch-options").w(280).max_h(300).p(4)
+        .overflow_y_scrollbar().rounded(6).border_1().border_color(th.border).bg(th.popover).shadow_sm()
+        .when(Boolean(this.branches), list => list.child(row(null)).children(this.branches.map(row)))
+        .when(!this.branches, list => list.child(div().p(6).text_color(this.branchError ? th.ansi1 : th.dim)
+          .child(this.branchError ?? t("loadingBranches"))))));
+  }
+
   render() {
     const th = theme();
     shared("2code.locale");
@@ -426,7 +495,7 @@ export class Diff {
     return v_flex().id("diff-dialog").size_full().bg(th.popover).text_color(th.foreground).text_size(13)
       .track_focus(this.handle)
       .child(h_flex().h(46).flex_none().px(14).gap(10).items_center().border_b(1).border_color(th.border)
-        .child(icon("git-branch", 14).text_color(th.muted)).child(div().font_semibold().child(this.branch ?? ""))
+        .child(this.branchPicker(th))
         .child(h_flex().ml(8).p(3).gap(2).rounded(7).bg(th.raised)
           .child(seg("tab-changes", t("changes"), this.tab === "changes", (_e, cx) => this.setTab("changes", cx), "git-compare"))
           .child(seg("tab-history", t("history"), this.tab === "history", (_e, cx) => this.setTab("history", cx), "clock")))

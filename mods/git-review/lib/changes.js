@@ -158,10 +158,21 @@ export async function push(root, on, upstream) {
   if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
 }
 
+export async function historyBranches(root, on) {
+  const r = await git(root, ["for-each-ref", "--format=%(refname)%09%(refname:short)%09%(symref)", "refs/heads/", "refs/remotes/"], on);
+  if (!r.ok) throw new Error(r.err);
+  return r.out.split(/\r?\n/).filter(Boolean).map(line => line.split("\t"))
+    .filter(([ref, , symref]) => !(symref && ref.startsWith("refs/remotes/")))
+    .map(([ref, name]) => ({ ref, name }));
+}
+
 // The last commits: [{ hash, short, subject, author, when }].
-export async function history(root, on, count = 200) {
-  const r = await git(root, ["log", `-${count}`, "--format=%H%x1f%h%x1f%s%x1f%an%x1f%cr"], on);
-  if (!r.ok) return [];
+export async function history(root, on, ref = "HEAD", count = 200) {
+  const r = await git(root, ["log", `-${count}`, "--format=%H%x1f%h%x1f%s%x1f%an%x1f%cr", ref, "--"], on);
+  if (!r.ok) {
+    if (ref === "HEAD") return []; // The current branch may have no commits yet.
+    throw new Error(r.err);
+  }
   return r.out.split("\n").filter(Boolean).map((l) => { const [hash, short, subject, author, when] = l.split("\x1f"); return { hash, short, subject, author, when }; });
 }
 
