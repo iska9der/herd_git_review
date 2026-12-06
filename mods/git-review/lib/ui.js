@@ -23,13 +23,3 @@ export function find(node, id) {
   }
   return null;
 }
-
-// A plain button: `label` is text or an element.
-export function button(id, t, label, onClick, { primary = false, disabled = false } = {}) {
-  return div().id(id).h(30).px(12).flex().items_center().justify_center().rounded(6).text_size(12.5)
-    .border_1().border_color(primary ? t.solid : t.border)
-    .bg(primary ? (disabled ? t.raised : t.solid) : t.background)
-    .text_color(primary ? (disabled ? t.dim : t.solid_foreground) : t.foreground)
-    .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.opacity(0.85)).on_click(onClick))
-    .child(label);
-}

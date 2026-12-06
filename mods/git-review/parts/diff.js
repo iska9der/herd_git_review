@@ -1,10 +1,6 @@
-// The diff dialog (Cmd/Ctrl+G or the panel's expand button), like 2code's:
-// Changes (checkboxes, discard, commit, push) and History (commits → files),
-// a unified or split diff, image before/after, and review comments: select
-// lines, comment, collect them, copy them for an agent.
 import { div, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Scrollbar, TextView, VirtualListScrollHandle, v_virtual_list, set_theme } from "gpui-base";
-import { props, theme, settings, shared, setShared, appHome, openOverlay, closeOverlay } from "herdr";
+import { props, theme, settings, shared, appHome, closeOverlay } from "herdr";
 import { t } from "../lib/i18n.js";
 import { git, here } from "../lib/git.js";
 import { readChanges, fileDiff, commitFileDiff, unifiedRows, splitRows, commit, discard, ahead, push, history, commitFiles, isImage, imageVersions, imageSize, fit } from "../lib/changes.js";
@@ -43,16 +39,6 @@ function setSelectionColor(base, selection) {
   } });
 }
 
-export function reviewList(root) {
-  const all = shared("2code.review");
-  return (all && typeof all === "object" && Array.isArray(all[root])) ? all[root] : [];
-}
-export function setReviewList(root, list) {
-  const all = { ...(shared("2code.review") ?? {}) };
-  if (list.length) all[root] = list; else delete all[root];
-  setShared("2code.review", all);
-}
-
 export class Diff {
   init(p, cx) {
     this.scroll = VirtualListScrollHandle.new();
@@ -78,19 +64,14 @@ export class Diff {
     this.view = localStorage.getItem("view") === "split" ? "split" : "unified";
     this.full = localStorage.getItem("context") === "full";
     this.files = []; this.excluded = new Set(); this.commits = []; this.commit = null; this.commitFiles = [];
-    this.file = null; this.rows = []; this.split = []; this.note = null; this.images = null; this.sel = null;
+    this.file = null; this.rows = []; this.split = []; this.note = null; this.images = null;
     this.ahead = { count: 0, upstream: null };
     this.summary = InputState.new({ placeholder: t("summaryPlaceholder") });
     this.summary.on("change", (_e, cx) => cx.notify());
     this.summary.on("submit", (_e, cx) => this.doCommit(cx));
     this.body = TextareaState.new({ placeholder: t("descriptionPlaceholder"), rows: 3 });
-    this.comment = InputState.new({ placeholder: t("commentPlaceholder") });
-    this.comment.on("submit", (_e, cx) => this.addComment(cx));
-    // Shift-click extends a selection; virtual list clicks carry no modifiers,
-    // so the dialog keeps the keyboard and follows Shift itself.
     this.handle = cx.focus_handle();
     this.handle.focus();
-    this.shift = false;
     cx.spawn(async (cx) => {
       const top = await git(cwd, ["rev-parse", "--show-toplevel"], on);
       if (!top.ok) { this.error = t("notGit"); cx.notify(); return; }
@@ -119,7 +100,7 @@ export class Diff {
     this.contentWidth = 0;
     this.offsetX = 0;
     this.loadToken = {};
-    this.file = f; this.rows = []; this.split = []; this.note = null; this.images = null; this.sel = null;
+    this.file = f; this.rows = []; this.split = []; this.note = null; this.images = null;
   }
 
   async openFile(f, cx) {
@@ -179,7 +160,7 @@ export class Diff {
   }
 
   setView(view) {
-    this.view = view; localStorage.setItem("view", view); this.sel = null;
+    this.view = view; localStorage.setItem("view", view);
   }
 
   setContext(full, cx) {
@@ -223,65 +204,22 @@ export class Diff {
     this.act(cx, () => push(this.root, this.on, this.ahead.upstream), "pushFailed");
   }
 
-  // Line selection: click a line, shift-click to extend.
-  selectKey(key, cx) {
-    const [kind, n] = key.split(":"), i = Number(n);
-    const row = kind === "u" ? this.rows[i] : (this.split[i]?.right ?? this.split[i]?.left);
-    if (row) this.select(row, cx);
-  }
-
-  select(row, cx) {
-    if (!row || row.kind === "@" || row.kind === "") return;
-    // Click a line, then another to make it a range (or shift-click); a third
-    // click starts over.
-    const single = this.sel && this.sel.a === this.sel.b;
-    this.sel = this.sel && (this.shift || (single && row.idx !== this.sel.a)) ? { a: this.sel.a, b: row.idx } : { a: row.idx, b: row.idx };
-    cx.notify();
-    cx.spawn(async () => { this.comment.focus(); });
-  }
-
-  selected() {
-    if (!this.sel) return [];
-    const lo = Math.min(this.sel.a, this.sel.b), hi = Math.max(this.sel.a, this.sel.b);
-    return this.rows.slice(lo, hi + 1).filter((r) => r.kind !== "@" && r.kind !== "");
-  }
-
-  rangeLabel(rows) {
-    const nums = rows.map((r) => r.new ?? r.old).filter((n) => n !== undefined);
-    if (!nums.length) return "";
-    const a = Math.min(...nums), b = Math.max(...nums);
-    return a === b ? `${a}` : `${a}-${b}`;
-  }
-
-  addComment(cx) {
-    const text = this.comment.value().trim(), rows = this.selected();
-    if (!text || !rows.length || !this.file) return;
-    const list = reviewList(this.root);
-    setReviewList(this.root, [...list, { file: this.file.path, range: this.rangeLabel(rows), code: rows.map((r) => `${r.kind === " " ? " " : r.kind}${r.text}`).join("\n"), body: text }]);
-    this.comment.set_value(""); this.sel = null;
-    cx.notify();
-  }
-
-  // ---- drawing ----
-
-  lineRow(r, th, selected) {
+  lineRow(r, th) {
     if (r.kind === "@" || r.kind === "") return div().w_full().px(10).h(ROW).flex_none().truncate().bg(th.raised).text_color(th.dim).child(r.text);
     return h_flex().w_full().h(ROW).flex_none().gap(8).cursor_text()
       .when(r.kind === "+", (e) => e.bg(th.ansi2 + "18")).when(r.kind === "-", (e) => e.bg(th.ansi1 + "18"))
-      .when(selected, (e) => e.bg(th.selection))
       .child(div().w(36).flex_none().text_right().text_color(th.dim).child(r.old === undefined ? "" : String(r.old)))
       .child(div().w(36).flex_none().text_right().text_color(th.dim).child(r.new === undefined ? "" : String(r.new)))
       .child(div().w(10).flex_none().text_color(th.dim).child(r.kind === " " ? "" : r.kind))
       .child(div().flex_1().min_w(0).whitespace_nowrap().child(codeText(r, "unified")));
   }
 
-  splitCell(r, side, th, selected) {
+  splitCell(r, side, th) {
     if (!r) return div().flex_1().min_w(0).h_full().bg(th.raised + "80");
     const num = side === "left" ? r.old : r.new;
     const mark = side === "left" ? r.kind === "-" : r.kind === "+";
     return h_flex().flex_1().min_w(0).h_full().gap(8).overflow_hidden().cursor_text()
       .when(mark, (e) => e.bg((side === "left" ? th.ansi1 : th.ansi2) + "18"))
-      .when(selected, (e) => e.bg(th.selection))
       .child(div().w(36).flex_none().text_right().text_color(th.dim).child(num === undefined ? "" : String(num)))
       .child(div().relative().flex_1().min_w(0).h_full().overflow_hidden()
         .child(div().absolute().left(-this.offsetX).top(0).w(this.contentWidth).whitespace_nowrap().child(codeText(r, side))));
@@ -345,8 +283,6 @@ export class Diff {
 
   diffBody(th) {
     if (!this.file) return div().p(16).text_color(th.dim).child(this.tab === "history" && !this.commit ? t("pickCommit") : t("selectFile"));
-    const lo = this.sel ? Math.min(this.sel.a, this.sel.b) : -1, hi = this.sel ? Math.max(this.sel.a, this.sel.b) : -2;
-    const inSel = (r) => r && r.idx >= lo && r.idx <= hi;
     const font = settings().font_family ?? "JetBrains Mono";
     const marks = this.maps?.[this.view];
     const rail = marks?.length ? 28 : 0;
@@ -367,25 +303,14 @@ export class Diff {
             })
             .child(v_virtual_list("diff-split", this.split.length, ROW, (i) => `s:${i}`, (range) => this.split.slice(range.start, range.end).map((x) =>
             x.hunk ? div().w_full().px(10).h(ROW).flex_none().truncate().bg(th.raised).text_color(th.dim).child(x.hunk.text)
-              : h_flex().w_full().h(ROW).flex_none().child(this.splitCell(x.left, "left", th, inSel(x.left))).child(div().w(1).flex_none().h_full().bg(th.border)).child(this.splitCell(x.right, "right", th, inSel(x.right))))).track_scroll(this.scroll).absolute().inset_0())
+              : h_flex().w_full().h(ROW).flex_none().child(this.splitCell(x.left, "left", th)).child(div().w(1).flex_none().h_full().bg(th.border)).child(this.splitCell(x.right, "right", th)))).track_scroll(this.scroll).absolute().inset_0())
           // Nested flex leaves size_full() with no height here; pin to the box instead.
           : div().id("diff-x").absolute().inset_0().right(rail).bottom(10).overflow_x_scroll().child(div().w_full().min_w(Math.max(400, this.contentWidth + 120)).h_full()
-            .child(v_virtual_list("diff-unified", this.rows.length, ROW, (i) => `u:${i}`, (range) => this.rows.slice(range.start, range.end).map((r) => this.lineRow(r, th, inSel(r)))).track_scroll(this.scroll).size_full())))
+            .child(v_virtual_list("diff-unified", this.rows.length, ROW, (i) => `u:${i}`, (range) => this.rows.slice(range.start, range.end).map((r) => this.lineRow(r, th))).track_scroll(this.scroll).size_full())))
         .child(div().absolute().left(0).right(rail + 12).bottom(0).h(10).child(this.view === "split" ? this.splitBar(th) :
           Scrollbar.horizontal("diff-x").mode("always").viewport_from_layout().size_full()))
         .child(Scrollbar.vertical(this.view === "split" ? "diff-split" : "diff-unified").mode("always").viewport_from_layout().absolute().right(rail).top(0).bottom(10).w(12))
-        .when(rail > 0, el => el.child(this.minimap(th, marks)))))
-      .when(this.selected().length > 0, (el) => el.child(h_flex().p(10).gap(8).items_center().border_t(1).border_color(th.border).bg(th.raised)
-        .child(icon("message", 14).text_color(th.muted))
-        .child(v_flex().flex_none().max_w(260)
-          .child(div().truncate().text_size(12).text_color(th.muted).child(`${this.file.path.split("/").pop()}:${this.rangeLabel(this.selected())}`))
-          .when(this.sel && this.sel.a === this.sel.b, (e) => e.child(div().text_size(10.5).text_color(th.dim).child(t("extendHint")))))
-        .child(div().flex_1().px(10).rounded(6).border_1().border_color(th.accent).bg(th.background).on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-          .child(Input.new(this.comment).h(30).text_size(12.5).text_color(th.foreground)))
-        .child(div().id("add-comment").h(30).px(12).flex().items_center().rounded(6).bg(th.solid).text_color(th.solid_foreground).text_size(12).cursor_pointer()
-          .on_click((_e, cx) => this.addComment(cx)).child(t("addComment")))
-        .child(div().id("clear-sel").size(24).flex().items_center().justify_center().rounded(5).cursor_pointer().text_color(th.dim)
-          .on_click((_e, cx) => { this.sel = null; cx.notify(); }).child(icon("x", 12)))));
+        .when(rail > 0, el => el.child(this.minimap(th, marks)))));
   }
 
   fileRow(f, th, { selectable }) {
@@ -451,24 +376,19 @@ export class Diff {
 
   render() {
     const th = theme();
-    shared("2code.locale"); shared("2code.review");
-    const queued = this.root ? reviewList(this.root).length : 0;
+    shared("2code.locale");
     const seg = (id, label, on, click, glyph) => h_flex().id(id).h(26).px(9).gap(5).items_center().rounded(5).cursor_pointer().text_size(12)
       .bg(on ? th.background : th.raised).text_color(on ? th.foreground : th.dim).when(on, (e) => e.shadow_sm())
       .on_click(click).when(Boolean(glyph), (e) => e.child(icon(glyph, 13))).child(label);
     const f = this.file;
     return v_flex().id("diff-dialog").size_full().bg(th.popover).text_color(th.foreground).text_size(13)
-      .track_focus(this.handle).on_modifiers_changed((e) => { this.shift = Boolean(e.modifiers?.shift); })
+      .track_focus(this.handle)
       .child(h_flex().h(46).flex_none().px(14).gap(10).items_center().border_b(1).border_color(th.border)
         .child(icon("git-branch", 14).text_color(th.muted)).child(div().font_semibold().child(this.branch ?? ""))
         .child(h_flex().ml(8).p(3).gap(2).rounded(7).bg(th.raised)
           .child(seg("tab-changes", t("changes"), this.tab === "changes", (_e, cx) => this.setTab("changes", cx), "git-compare"))
           .child(seg("tab-history", t("history"), this.tab === "history", (_e, cx) => this.setTab("history", cx), "clock")))
         .child(div().flex_1())
-        .when(queued > 0, (el) => el.child(h_flex().id("review").h(28).px(10).gap(6).items_center().rounded(6).border_1().border_color(th.input).cursor_pointer().text_size(12)
-          .hover((s) => s.bg(th.hover))
-          .on_click(() => openOverlay({ mod: "git-review", kind: "dialog", width: 620, height: 0.7, props: { part: "review", root: this.root } }))
-          .child(icon("message", 13)).child(t("reviewCount", { count: queued }))))
         .child(h_flex().p(3).gap(2).rounded(7).bg(th.raised)
           .child(seg("context-changes", t("changesOnly"), !this.full, (_e, cx) => this.setContext(false, cx)))
           .child(seg("context-full", t("fullFile"), this.full, (_e, cx) => this.setContext(true, cx))))

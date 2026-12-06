@@ -1,6 +1,6 @@
 # Git Review for Herdr
 
-Git Review opens a diff viewer over your current Herdr terminal. You can inspect uncommitted changes, compare file revisions in a commit, and collect line-specific review comments to paste into a coding agent.
+Git Review opens a diff viewer over your current Herdr terminal. You can inspect uncommitted changes and compare file revisions in a commit.
 
 ![Git Review showing the old and new versions of a file side by side](preview.png)
 
@@ -17,7 +17,18 @@ To check the mod from the root of this package, run `herdr-app check mods/git-re
 - **Changes** lists files with uncommitted changes. Click a file to read its diff. Use the checkboxes to choose which files to commit, enter a summary, and click **Commit**. You can also discard a file's changes or push outgoing commits to the configured remote.
 - **History** lets you inspect a past commit. Select the commit, then select one of its changed files to compare the versions before and after that commit.
 - **Unified** shows additions and deletions together. **Split** places the old and new versions side by side. Choose **Changes only** to focus on edits or **Full file** to read the surrounding code. In **Full file**, click a marker on the minimap to jump to a change.
-- To leave feedback, select a line or range in the diff, enter a comment, and click **Add Comment**. Open **Review** and choose **Copy for Agent** to copy the comments with their file paths, line ranges, and diff excerpts.
+- Drag across text in either view to select and copy part of a line.
+
+## Differences from the original 2code panel
+
+| Feature | Original 2code panel at `32260e7` | Git Review |
+| --- | --- | --- |
+| Opening the panel | Ctrl+Shift+G opens the diff in the 2code layout. | The shortcut opens a standalone overlay in your current Herdr layout. |
+| Diff context | Git shows its usual context around each change. The viewer caps a diff at 3,000 lines. | Switch between **Changes only** and **Full file** in both the working tree and commit history. The viewer remembers your choice and removes the 3,000-line cap. |
+| Navigating a file | Scroll through the diff to find an edit. | In **Full file**, a minimap marks additions, deletions, and the visible area. Click it to jump to the nearest change. |
+| Long lines in Split | Each column clips text at its edge. | Both columns scroll horizontally together. The divider and line numbers stay in place. |
+| Commit history | Selecting a commit replaces the commit list with its files. | Commits and files stay visible in two independently scrollable lists. Opening **History** selects the latest commit and its first changed file, if available. |
+| Selecting code | Click lines to attach review comments, then copy the queue for a coding agent. | Drag to select and copy text within a line. The comment editor, review queue, and agent export have been removed. |
 
 ## Credits
 
