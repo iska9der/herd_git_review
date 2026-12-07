@@ -339,6 +339,10 @@ export class Diff {
                 .child(this.splitCell(x.right, "right", th)).child(div().w(SCROLLBAR_WIDTH).flex_none()))).track_scroll(this.scroll).absolute().inset_0())
           // Nested flex leaves size_full() with no height here; pin to the box instead.
           : div().id("diff-x").absolute().inset_0().right(rail).bottom(10).overflow_x_scroll().child(div().w_full().min_w(Math.max(400, this.contentWidth + 120)).h_full()
+            // The outer horizontal scroller also responds to an ordinary vertical wheel.
+            .on_scroll_wheel((e, cx) => {
+              if (!e.modifiers.shift && Math.abs(e.delta.y) >= Math.abs(e.delta.x)) cx.stop_propagation();
+            })
             .child(v_virtual_list("diff-unified", this.rows.length, ROW, (i) => `u:${i}`, (range) => this.rows.slice(range.start, range.end).map((r) => this.lineRow(r, th))).track_scroll(this.scroll).size_full())))
         .child(div().absolute().left(0).right(rail + (splitView ? 0 : SCROLLBAR_WIDTH)).bottom(0).h(10).child(splitView
           ? h_flex().size_full()
