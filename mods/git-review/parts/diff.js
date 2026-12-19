@@ -567,7 +567,7 @@ export class Diff {
   historyList(th) {
     const commits = v_flex().id("dlg-commits-" + (this.selectedBranch?.ref ?? "HEAD")).flex_1().min_h(0).py(4).overflow_y_scrollbar()
       .children(this.commits.map((c) => v_flex().id(`c-${c.hash}`).flex_none().mx(4).px(8).py(6).gap(2).rounded(4).cursor_pointer()
-        .when(this.commit?.hash === c.hash, el => el.bg(th.selected)).hover(s => s.bg(th.hover))
+        .when(this.commit?.hash === c.hash, el => el.bg(th.selected)).hover(s => s.bg(th.hover)).tooltip(c.subject)
         .on_click((_e, cx) => this.pickCommit(c, cx))
         .child(div().truncate().text_color(th.foreground).child(c.subject))
         .child(h_flex().gap(6).text_size(11).text_color(th.dim).child(div().font_family("JetBrains Mono").child(c.short)).child(div().truncate().child(`${c.author} · ${c.when}`)))))
