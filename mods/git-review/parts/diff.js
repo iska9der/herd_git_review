@@ -1,22 +1,36 @@
 import { div, image } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Popover, Scrollbar, TextView, VirtualListScrollHandle, v_virtual_list, set_theme } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Popover, Scrollbar, ScrollHandle, TextView, VirtualListScrollHandle, v_virtual_list, set_theme } from "gpui-base";
 import { theme, settings, shared, setShared, appHome } from "herdr";
 import { t } from "../lib/i18n.js";
 import { git, here } from "../lib/git.js";
 import { readChanges, readBranchChanges, fileDiff, commitFileDiff, unifiedRows, splitRows, commit, discard, ahead, push, listBranches, history, commitFiles, isImage, imageVersions, imageSize, fit } from "../lib/changes.js";
 import { icon } from "../lib/ui.js";
+import { FileSearch } from "../lib/find.js";
 import { badge, checkbox } from "./changes.js";
 import { DiffMinimap } from "./minimap.js";
 
 const ROW = 20;
 const SCROLLBAR_WIDTH = 12;
+const UNIFIED_GUTTER = 36 + 36 + 10 + 3 * 8;
+const SPLIT_GUTTER = 36 + 8;
+const FONT_SAMPLE = "0".repeat(100);
 
-function codeText(row, side) {
+function literal(text) {
   // Markdown character references preserve spaces as literal text, including
   // leading indentation, without turning code into Markdown or HTML markup.
-  const literal = row.text.replace(/[^\p{L}\p{N}]/gu, ch => "&#" + ch.codePointAt(0) + ";");
+  return text.replace(/[^\p{L}\p{N}]/gu, ch => "&#" + ch.codePointAt(0) + ";");
+}
+
+function codeText(row, side, match, th) {
   const id = "diff-code-" + side + "-" + row.idx;
-  return TextView.markdown(id, literal).raw_html(false).scrollable(false).selectable(true).cursor_text();
+  const code = TextView.markdown(id, literal(row.text)).raw_html(false).scrollable(false).selectable(true).cursor_text();
+  if (match?.row === row) {
+    // TextView expects UTF-16 offsets in the encoded Markdown source.
+    const start = literal(row.text.slice(0, match.start)).length;
+    const end = start + literal(row.text.slice(match.start, match.end)).length;
+    code.highlight_range(start, end, th.ansi3.slice(0, 7) + "88");
+  }
+  return code;
 }
 
 function setSelectionColor(base, selection) {
@@ -28,12 +42,14 @@ function setSelectionColor(base, selection) {
 export class Diff {
   init(p, cx) {
     this.scroll = VirtualListScrollHandle.new();
+    this.unifiedX = ScrollHandle.new();
     this.minimap = new DiffMinimap("diff-minimap", this.scroll, cx);
     const base = cx.theme();
     this.originalSelection = base.colors.selection;
     this.selectionColor = theme().accent.slice(0, 7) + "88";
     setSelectionColor(base, this.selectionColor);
     this.splitColumnWidth = 0;
+    this.activeSide = "right";
     this.offsetX = 0;
     const { cwd, on } = p.root ? { cwd: p.root, on: p.on } : here();
     this.on = on;
@@ -49,6 +65,10 @@ export class Diff {
     this.summary.on("change", (_e, cx) => cx.notify());
     this.summary.on("submit", (_e, cx) => this.doCommit(cx));
     this.body = TextareaState.new({ placeholder: t("descriptionPlaceholder"), rows: 3 });
+    this.findOpen = false;
+    this.findInput = InputState.new({ placeholder: t("findInFile") });
+    this.findInput.on("change", (_e, cx) => { this.resetFind(); cx.notify(); });
+    this.findInput.on("submit", (e, cx) => this.find(cx, e.shift ? -1 : 1));
     this.handle = cx.focus_handle();
     this.handle.focus();
     cx.spawn(async (cx) => {
@@ -111,20 +131,24 @@ export class Diff {
   }
 
   showFile(f) {
+    this.resetFind();
+    if (f?.path !== this.file?.path) {
+      this.activeSide = f?.status === "D" ? "left" : "right";
+      this.findOrigin = null;
+    }
     this.minimap.setRows([]);
     this.splitDrag = null;
     this.contentWidth = 0;
     this.offsetX = 0;
-    this.loadToken = {};
+    this.loadToken = null;
     this.file = f; this.rows = []; this.split = []; this.note = null; this.images = null;
   }
 
   async openFile(f, cx, keepPosition = false) {
-    if (keepPosition) this.loadToken = {};
-    else this.showFile(f);
-    const token = this.loadToken;
+    if (!keepPosition) this.showFile(f);
     cx.notify();
     if (!f) return;
+    const token = this.loadToken = {};
     try {
       const root = this.commit ? this.root : this.changesRoot;
       const tip = this.commit?.hash ?? this.comparison?.tip;
@@ -136,7 +160,7 @@ export class Diff {
         for (const k of ["before", "after"]) if (images[k]) images[k] = { rel: images[k], ...fit(await imageSize(images[k]), 360, 220) };
         if (this.loadToken !== token) return;
       }
-      const d = tip ? await commitFileDiff(root, this.on, tip, f, this.full, base) : await fileDiff(root, this.on, f, this.hasHead, this.full);
+      const d = tip ? await commitFileDiff(root, this.on, tip, f, this.fullFile, base) : await fileDiff(root, this.on, f, this.hasHead, this.fullFile);
       if (this.loadToken !== token) return;
       this.file = f; this.images = images; this.note = null;
       if (d.lines) {
@@ -148,8 +172,14 @@ export class Diff {
         this.rows = []; this.split = [];
         this.note = t(d.note === "binary" ? "binaryChanged" : d.note === "unreadable" ? "fileUnreadable" : "noTextDiff");
       }
-      this.minimap.setRows(this.view === "split" ? this.split : this.rows);
-    } catch (e) { if (this.loadToken === token) this.note = `${t("diffUnreadable")}: ${e?.message ?? e}`; }
+      this.minimap.setRows(this.displayRows);
+    } catch (e) {
+      if (this.loadToken !== token) return;
+      this.note = `${t("diffUnreadable")}: ${e?.message ?? e}`;
+    }
+    this.loadToken = null;
+    this.search = null;
+    if (this.findPending) this.find(cx, this.findPending);
     cx.notify();
   }
 
@@ -186,19 +216,113 @@ export class Diff {
     cx.notify();
   }
 
-  setView(view) {
-    this.minimap.setRows(view === "split" ? this.split : this.rows);
-    this.splitDrag = null;
-    this.view = view; setShared("git-review.view", view);
+  get displayRows() { return this.view === "split" ? this.split : this.rows; }
+
+  // The viewport observes releases over selectable text without intercepting selection.
+  positionSearch(e, cx) {
+    const p = e.local_position, box = e.bounds;
+    if (!p || !box || p.x < 0 || p.y < 0 || p.x >= box.width || p.y >= box.height) return;
+    const zoom = settings().zoom;
+    const index = Math.floor((this.scroll.offset().y + p.y / zoom) / ROW);
+    const item = this.displayRows[index];
+    let row = item, x = p.x / zoom;
+    if (this.view === "split") {
+      const side = p.x < box.width / 2 ? "left" : "right";
+      if (side === "right") x -= this.splitColumnWidth + SCROLLBAR_WIDTH + 1;
+      if (x >= this.splitColumnWidth) return;
+      this.activeSide = side;
+      row = item?.[side] ?? item?.left ?? item?.right;
+      x = x < SPLIT_GUTTER ? 0 : x - SPLIT_GUTTER + this.offsetX;
+    } else {
+      if (x >= box.width / zoom - SCROLLBAR_WIDTH) return;
+      x += this.unifiedX.offset().x - UNIFIED_GUTTER;
+    }
+    this.findOrigin = row && (row.old != null || row.new != null)
+      ? { old: row.old, new: row.new, column: Math.max(0, Math.round(x / this.cellWidth)) }
+      : null;
+    this.resetFind();
+    cx.notify();
   }
 
+  setView(view) {
+    if (view === this.view) return;
+    this.splitDrag = null;
+    this.view = view; setShared("git-review.view", view);
+    this.search = null;
+    this.minimap.setRows(this.displayRows);
+  }
+
+  // Find temporarily reveals unchanged lines without overwriting the user's preference.
+  get fullFile() { return this.full || this.findOpen; }
+
   setContext(full, cx) {
-    if (this.full === full) return;
+    if (this.fullFile === full) return;
     this.full = full;
     setShared("git-review.context", full ? "full" : "changes");
+    if (this.findOpen) this.setFind(false, cx);
+    else this.reloadContext(cx);
+  }
+
+  reloadContext(cx) {
     const file = this.file;
     if (file) cx.spawn(cx => this.openFile(file, cx));
     cx.notify();
+  }
+
+  resetFind() {
+    this.search = null;
+    this.findPending = null;
+  }
+
+  setFind(open, cx) {
+    if (open) {
+      this.findInput.focus();
+      this.findInput.set_selected_range({ start: 0, end: this.findInput.value().length });
+    } else this.handle.focus();
+    if (open === this.findOpen) return;
+    this.findOpen = open;
+    this.resetFind();
+    if (!this.full) this.reloadContext(cx);
+    else cx.notify();
+  }
+
+  find(cx, direction) {
+    const query = this.findInput.value();
+    if (!this.findOpen || !query || !this.file || this.note) return;
+    // Enter may arrive before Git has returned the full file.
+    this.findPending = this.loadToken ? direction : null;
+    if (this.findPending) return;
+    if (this.search?.query !== query) {
+      this.search = new FileSearch(this.displayRows, query, this.view === "split" ? this.activeSide : null, this.findOrigin);
+    }
+    const match = this.search.move(direction);
+    if (match) {
+      this.search.bounds = {};
+      this.scroll.scroll_to_item(match.index, "center");
+    }
+    cx.notify();
+  }
+
+  // Measure just the active hit and its prefix in the diff font. The width
+  // estimate used to size the scrollbar can be off by many columns on long lines.
+  measureMatch({ row, start, end }, bounds) {
+    const measure = (key, text) => div().id("diff-find-" + key).flex_none().whitespace_nowrap().child(text)
+      .on_size_change((size, cx) => {
+        if (this.search?.bounds !== bounds) return;
+        bounds[key] = size.width / settings().zoom;
+        const { x, width } = bounds;
+        if (x == null || width == null) return;
+        if (this.view === "split") {
+          const visible = this.splitColumnWidth - SPLIT_GUTTER;
+          if (x < this.offsetX || x + width > this.offsetX + visible) {
+            this.panSplit(x - Math.max(0, (visible - width) / 2), cx);
+          }
+        } else this.unifiedX.scroll_to_item(1);
+        cx.notify();
+      });
+    return h_flex().absolute().left(0).top(0).w_full().h(1).opacity(0).overflow_hidden()
+      .child(measure("x", row.text.slice(0, start)))
+      .child(measure("width", row.text.slice(start, end)));
   }
 
   get canEditChanges() {
@@ -248,22 +372,24 @@ export class Diff {
       .child(div().w(36).flex_none().text_right().text_color(th.dim).child(r.old === undefined ? "" : String(r.old)))
       .child(div().w(36).flex_none().text_right().text_color(th.dim).child(r.new === undefined ? "" : String(r.new)))
       .child(div().w(10).flex_none().text_color(th.dim).child(r.kind === " " ? "" : r.kind))
-      .child(div().flex_1().min_w(0).whitespace_nowrap().child(codeText(r, "unified")));
+      .child(div().flex_1().min_w(0).whitespace_nowrap().child(codeText(r, "unified", this.search?.current, th)));
   }
 
   splitCell(r, side, th) {
     if (!r) return div().flex_1().min_w(0).h_full().bg(th.raised + "80");
     const num = side === "left" ? r.old : r.new;
     const mark = side === "left" ? r.kind === "-" : r.kind === "+";
+    // Both cells refer to the same row for unchanged lines.
+    const match = side === this.activeSide ? this.search?.current : null;
     return h_flex().flex_1().min_w(0).h_full().gap(8).overflow_hidden().cursor_text()
       .when(mark, (e) => e.bg((side === "left" ? th.ansi1 : th.ansi2) + "18"))
       .child(div().w(36).flex_none().text_right().text_color(th.dim).child(num === undefined ? "" : String(num)))
       .child(div().relative().flex_1().min_w(0).h_full().overflow_hidden()
-        .child(div().absolute().left(-this.offsetX).top(0).w(this.contentWidth).whitespace_nowrap().child(codeText(r, side))));
+        .child(div().absolute().left(-this.offsetX).top(0).w(this.contentWidth).whitespace_nowrap().child(codeText(r, side, match, th))));
   }
 
   maxOffset() {
-    return Math.max(0, this.contentWidth - this.splitColumnWidth + 44);
+    return Math.max(0, this.contentWidth - this.splitColumnWidth + SPLIT_GUTTER);
   }
 
   panSplit(x, cx) {
@@ -302,12 +428,36 @@ export class Diff {
     }
   }
 
+  findBar(th) {
+    const enabled = Boolean(this.file && !this.note && this.findInput.value());
+    const count = this.search?.matches.length;
+    const button = (key, direction) => h_flex().id("diff-find-" + key).h(28).px(10).flex_none().items_center().rounded(6).text_size(12)
+      .bg(enabled && direction === 1 ? th.solid : th.raised)
+      .text_color(!enabled ? th.dim : direction === 1 ? th.solid_foreground : th.foreground)
+      .when(enabled, el => el.cursor_pointer().hover(s => s.opacity(0.88)).on_click((_e, cx) => this.find(cx, direction)))
+      .child(t(key));
+    return h_flex().h(40).flex_none().px(12).gap(6).items_center().justify_end().border_b(1).border_color(th.border)
+      .child(h_flex().flex_1().min_w(0).max_w(360).h(28).px(8).gap(6).items_center().rounded(6).border_1().border_color(th.input).bg(th.background)
+        .child(Input.new(this.findInput).flex_1().min_w(0).h_full().text_size(12).text_color(th.foreground))
+        .when(Boolean(this.search), el => el.child(div().flex_none().text_size(11).text_color(count ? th.muted : th.ansi1)
+          .child(count ? `${this.search.index + 1} / ${count}` : t("findNoMatches")))))
+      .child(button("prev", -1))
+      .child(button("next", 1))
+      .child(h_flex().id("diff-find-close").size(26).items_center().justify_center().rounded(5).cursor_pointer()
+        .tooltip(t("closeFind")).hover(s => s.bg(th.hover)).on_click((_e, cx) => this.setFind(false, cx))
+        .child(icon("x").text_color(th.muted)));
+  }
+
   diffBody(th) {
     if (this.tab === "changes" && !this.files.length) return div();
     if (!this.file) return div().p(16).text_color(th.dim).child(this.tab === "history" && !this.commit ? t("pickCommit") : t("selectFile"));
     const font = settings().font_family ?? "JetBrains Mono";
     const rail = this.minimap.railWidth;
     const splitView = this.view === "split";
+    const paneWidth = this.splitColumnWidth + SCROLLBAR_WIDTH;
+    const match = this.search?.current;
+    const bounds = this.search?.bounds;
+    const measured = bounds?.x != null && bounds.width != null;
     const verticalBar = () => Scrollbar.vertical(splitView ? "diff-split" : "diff-unified")
       .mode("always").viewport_from_layout().size_full();
     return v_flex().flex_1().min_h(0)
@@ -317,11 +467,15 @@ export class Diff {
           .child(this.images[k] ? image(this.images[k].rel).w(this.images[k].w).h(this.images[k].h).flex_none() : div().h(60).text_color(th.dim).child("—"))))))
       .when(Boolean(this.note) && !this.images, (el) => el.child(div().p(16).text_color(th.dim).child(this.note)))
       .when(!this.note, (el) => el.child(div().flex_1().min_h(0).relative().font_family(font).text_size(12)
+        .child(h_flex().absolute().top(0).left(0).w_full().h(1).opacity(0).overflow_hidden()
+          .child(div().id("diff-cell-width").flex_none().whitespace_nowrap().child(FONT_SAMPLE)
+            .on_size_change(s => { this.cellWidth = s.width / settings().zoom / FONT_SAMPLE.length; })))
         .when(splitView, el => el.on_scroll_wheel((e, cx) => {
           if (Math.abs(e.delta.x) > Math.abs(e.delta.y)) this.panSplit(this.offsetX - e.delta.x, cx);
         }))
         .child(splitView
           ? div().id("split-viewport").absolute().inset_0().right(rail).bottom(10).overflow_hidden()
+            .on_window_mouse_up("left", (e, cx) => this.positionSearch(e, cx))
             .on_size_change((s, cx) => {
               const width = Math.max(0, (s.width / settings().zoom - 1) / 2 - SCROLLBAR_WIDTH);
               if (this.splitColumnWidth !== width) {
@@ -338,12 +492,17 @@ export class Diff {
                 .child(div().w(1).flex_none().h_full().bg(th.border))
                 .child(this.splitCell(x.right, "right", th)).child(div().w(SCROLLBAR_WIDTH).flex_none()))).track_scroll(this.scroll).absolute().inset_0())
           // Nested flex leaves size_full() with no height here; pin to the box instead.
-          : div().id("diff-x").absolute().inset_0().right(rail).bottom(10).overflow_x_scroll().child(div().w_full().min_w(Math.max(400, this.contentWidth + 120)).h_full()
+          : div().id("diff-x").absolute().inset_0().right(rail).bottom(10).overflow_x_scroll().track_scroll(this.unifiedX)
+            .on_window_mouse_up("left", (e, cx) => this.positionSearch(e, cx))
+            .child(div().w_full().min_w(Math.max(400, this.contentWidth + 120)).h_full()
             // The outer horizontal scroller also responds to an ordinary vertical wheel.
             .on_scroll_wheel((e, cx) => {
               if (!e.modifiers.shift && Math.abs(e.delta.y) >= Math.abs(e.delta.x)) cx.stop_propagation();
             })
-            .child(v_virtual_list("diff-unified", this.rows.length, ROW, (i) => `u:${i}`, (range) => this.rows.slice(range.start, range.end).map((r) => this.lineRow(r, th))).track_scroll(this.scroll).size_full())))
+            .child(v_virtual_list("diff-unified", this.rows.length, ROW, (i) => `u:${i}`, (range) => this.rows.slice(range.start, range.end).map((r) => this.lineRow(r, th))).track_scroll(this.scroll).size_full()))
+            // ScrollHandle reveals direct children. The second child marks the matched columns.
+            .when(measured, el => el.child(div().absolute().top(0).left(UNIFIED_GUTTER + bounds.x).w(bounds.width + SCROLLBAR_WIDTH).h(1))))
+        .when(Boolean(match) && !measured, el => el.child(this.measureMatch(match, bounds)))
         .child(div().absolute().left(0).right(rail + (splitView ? 0 : SCROLLBAR_WIDTH)).bottom(0).h(10).child(splitView
           ? h_flex().size_full()
             .child(this.splitBar("left", th)).child(div().w(SCROLLBAR_WIDTH).flex_none())
@@ -353,6 +512,8 @@ export class Diff {
         .when(splitView, el => el.child(div().id("split-left-scrollbar").absolute().left(this.splitColumnWidth)
           .top(0).bottom(10).w(SCROLLBAR_WIDTH).child(verticalBar())))
         .child(div().id("diff-right-scrollbar").absolute().right(rail).top(0).bottom(10).w(SCROLLBAR_WIDTH).child(verticalBar()))
+        .when(splitView, el => el.child(div().absolute().top(0).bottom(0).left(this.activeSide === "left" ? 0 : paneWidth + 1)
+          .w(paneWidth).border_2().border_color(th.accent.slice(0, 7) + "88")))
         .when(rail > 0, el => el.child(this.minimap.render(th).absolute().top(3).right(1)))));
   }
 
@@ -484,6 +645,13 @@ export class Diff {
     const f = this.file;
     return v_flex().id("diff-dialog").size_full().bg(th.popover).text_color(th.foreground).text_size(13)
       .track_focus(this.handle)
+      .on_key_down((e, cx) => {
+        if (e.keystroke === "ctrl-f" && (this.findOpen || this.file)) {
+          if (!e.is_held) this.setFind(!this.findOpen, cx);
+        } else if (e.keystroke === "escape" && this.findOpen) this.setFind(false, cx);
+        else return;
+        cx.stop_propagation();
+      })
       .child(h_flex().h(46).flex_none().px(14).gap(10).items_center().border_b(1).border_color(th.border)
         .child(this.branchPicker(th))
         .child(h_flex().ml(8).p(3).gap(2).rounded(7).bg(th.raised)
@@ -491,8 +659,8 @@ export class Diff {
           .child(seg("tab-history", t("history"), this.tab === "history", (_e, cx) => this.setTab("history", cx), "clock")))
         .child(div().flex_1())
         .child(h_flex().p(3).gap(2).rounded(7).bg(th.raised)
-          .child(seg("context-changes", t("changesOnly"), !this.full, (_e, cx) => this.setContext(false, cx)))
-          .child(seg("context-full", t("fullFile"), this.full, (_e, cx) => this.setContext(true, cx))))
+          .child(seg("context-changes", t("changesOnly"), !this.fullFile, (_e, cx) => this.setContext(false, cx)))
+          .child(seg("context-full", t("fullFile"), this.fullFile, (_e, cx) => this.setContext(true, cx))))
         .child(h_flex().p(3).gap(2).rounded(7).bg(th.raised)
           .child(seg("v-unified", t("unified"), this.view === "unified", (_e, cx) => { this.setView("unified"); cx.notify(); }, "rows"))
           .child(seg("v-split", t("split"), this.view === "split", (_e, cx) => { this.setView("split"); cx.notify(); }, "columns"))))
@@ -503,6 +671,7 @@ export class Diff {
           .when(Boolean(f), (el) => el.child(h_flex().h(36).flex_none().px(12).gap(8).items_center().border_b(1).border_color(th.border)
             .child(badge(f.status, th)).child(div().flex_1().min_w(0).truncate().text_size(12.5).child(f.from ? `${f.from} → ${f.path}` : f.path))
             .child(div().text_size(11).text_color(th.ansi2).child(`+${f.add}`)).child(div().text_size(11).text_color(th.ansi1).child(`-${f.del}`))))
+          .when(this.findOpen, el => el.child(this.findBar(th)))
           .child(this.diffBody(th))))
       .when(Boolean(this.error), (el) => el.child(div().px(14).py(8).border_t(1).border_color(th.border).text_size(12).text_color(th.ansi1).child(this.error)));
   }
