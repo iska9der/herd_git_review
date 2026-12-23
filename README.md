@@ -24,7 +24,7 @@ To check the mod from the root of this package, run `herdr-app check mods/git-re
 - **Unified** searches both versions. In **Split**, click a column to search only that version. A muted border marks the active column. The right column starts active unless the file was deleted. Click anywhere in the code to change the starting position without clearing the query.
 - In **Changes** and **History**, the minimap marks additions and deletions in the displayed diff. Click it to jump to the nearest change, or hold the left mouse button and drag to scroll. **Changes only** maps the displayed hunks. **Full file** maps their positions across the whole file.
 - Click the code in **Unified** or **Split** to place a blinking caret at the starting point for search. Selecting text or clicking outside the code hides the caret. The diff stays read-only.
-- Drag across text in either view to select and copy part of a line.
+- Drag to select code and press **Ctrl+C** (**Cmd+C** on macOS) to copy it. In **Split**, selection stays in the column where you started, even if you drag across the divider. Copying skips gaps and hunk headers.
 
 ## Differences from the original 2code panel
 
@@ -35,7 +35,7 @@ To check the mod from the root of this package, run `herdr-app check mods/git-re
 | Navigating a file | Scroll through the diff to find an edit. | A minimap marks additions, deletions, and the visible area in both context modes. Click it to jump to the nearest change. |
 | Long lines in Split | Each column clips text at its edge. | Each column has a horizontal scrollbar. Drag either one to scroll both versions together. The divider and line numbers stay in place. |
 | Commit history | Selecting a commit replaces the commit list with its files. | Commits and files stay visible in two independently scrollable lists. Opening **History** selects the latest commit and its first changed file, if available. |
-| Selecting code | Click lines to attach review comments, then copy the queue for a coding agent. | Drag to select and copy text within a line. The comment editor, review queue, and agent export have been removed. |
+| Selecting code | Click lines to attach review comments, then copy the queue for a coding agent. | Drag to select and copy code. Each Split column selects independently. The comment editor, review queue, and agent export have been removed. |
 
 ## Credits
 

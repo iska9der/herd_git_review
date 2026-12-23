@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
-import { text } from "./fixtures/herdr.mjs";
+import { text, highlights, selectable } from "./fixtures/herdr.mjs";
 
 const hooks = registerHooks({
   resolve(name, context, next) {
@@ -24,8 +24,10 @@ for (const view of ["split", "unified"]) {
       showCaret: true, activeSide: "right", findOrigin: { new: 1, column: 2 }, cellWidth: 8
     });
     text.length = 0;
+    selectable.length = 0;
     diff.diffBody({ accent: "#abcdef" });
     assert.deepEqual(text, ["Release", "Notes"]);
+    assert.equal(selectable.length, view === "split" ? 0 : 2);
   });
 }
 
@@ -42,4 +44,78 @@ test("Dragging hides the caret and the next click restores it", () => {
   assert.equal(diff.showCaret, false);
   diff.positionCaret(release, cx);
   assert.equal(diff.showCaret, true);
+});
+
+function splitFixture() {
+  const rows = unifiedRows(["@@ -1,5 +1,4 @@", " shared", "-old", "-leftOnly", "+new", " ", " end"])
+    .map((row, idx) => ({ ...row, idx }));
+  const diff = Object.assign(new Diff(), {
+    tab: "history", view: "split", file: { status: "M" }, rows, split: splitRows(rows),
+    minimap: { railWidth: 0 }, splitColumnWidth: 300, contentWidth: 200, offsetX: 0,
+    selectionColor: "#123456", cellWidth: 8, scroll: { offset: () => ({ y: 20 }) },
+    handle: { focus() {}, is_focused: () => true }
+  });
+  const clipboard = [];
+  const cx = { notify() {}, write_to_clipboard: value => clipboard.push(value) };
+  const event = (side, line, column, click_count = 1) => {
+    const position = { x: (side === "left" ? 0 : 313) + 44 + column * 8, y: line * 20 + 10 };
+    return { position, local_position: position, bounds: { width: 625, height: 200 }, pressed_button: "left", click_count };
+  };
+  return { diff, cx, clipboard, event };
+}
+
+for (const side of ["left", "right"]) {
+  test(`Split highlights and copies only the ${side} column across shared and changed rows`, () => {
+    const { diff, cx, clipboard, event } = splitFixture();
+    const start = event(side, 0, 2), end = event(side, 4, 2);
+    const reverse = side === "right";
+    diff.startSelection(reverse ? end : start, cx);
+    diff.trackCodeDrag(reverse ? start : end, cx);
+    diff.positionCaret(reverse ? start : end, cx);
+    highlights.length = 0;
+    diff.diffBody({ accent: "#abcdef" });
+    const indices = reverse ? [1, 4, 5, 6] : [1, 2, 3, 5, 6];
+    assert.deepEqual(highlights.map(h => h[0]), indices.map(i => `diff-code-${side}-${i}`));
+    assert.equal(diff.copySelection(cx), true);
+    assert.deepEqual(clipboard, [reverse ? "ared\nnew\n\nen" : "ared\nold\nleftOnly\n\nen"]);
+    diff.handle.is_focused = () => false;
+    assert.equal(diff.copySelection(cx), false);
+  });
+}
+
+test("Crossing the divider keeps the starting column, then a new click clears selection", () => {
+  const { diff, cx, clipboard, event } = splitFixture();
+  diff.startSelection(event("left", 0, 2), cx);
+  diff.positionCaret(event("right", 1, 1), cx);
+  assert.equal(diff.activeSide, "left");
+  diff.copySelection(cx);
+  const click = event("right", 0, 3);
+  diff.startSelection(click, cx);
+  diff.positionCaret(click, cx);
+  assert.equal(diff.activeSide, "right");
+  assert.equal(diff.copySelection(cx), false);
+  assert.equal(diff.showCaret, true);
+  assert.deepEqual(clipboard, ["ared\nold"]);
+});
+
+test("A double click selects a word on the right, and switching files clears it", () => {
+  const { diff, cx, clipboard, event } = splitFixture();
+  const click = event("right", 1, 1, 2);
+  diff.startSelection(click, cx);
+  diff.positionCaret(click, cx);
+  diff.copySelection(cx);
+  assert.deepEqual(clipboard, ["new"]);
+  diff.minimap.setRows = () => {};
+  diff.showFile({ path: "other" });
+  assert.equal(diff.copySelection(cx), false);
+});
+
+test("Split copies literal code across hunks with horizontal scrolling", () => {
+  const { diff, cx, clipboard, event } = splitFixture();
+  diff.split = splitRows(unifiedRows(["@@ -1 +1 @@", "   <Project>", "@@ -8 +8 @@", "   </Project>"]));
+  diff.offsetX = 16;
+  diff.startSelection(event("left", 0, 0), cx);
+  diff.positionCaret(event("left", 2, 10), cx);
+  diff.copySelection(cx);
+  assert.deepEqual(clipboard, ["<Project>\n  </Project>"]);
 });

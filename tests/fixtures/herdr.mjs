@@ -9,6 +9,8 @@ export function div(id) {
   const element = new Proxy({}, {
     get: (_, method) => (...args) => {
       if (renderingRows && method.startsWith("on_")) throw new Error(`${method} in virtual row`);
+      if (method === "highlight_range") highlights.push([id, ...args]);
+      if (method === "selectable" && args[0]) selectable.push(id);
       if (method === "when" && args[0]) args[1](element);
       return element;
     }
@@ -17,7 +19,7 @@ export function div(id) {
 }
 export const h_flex = div, v_flex = div;
 export const Scrollbar = { horizontal: div, vertical: div };
-export const text = [];
+export const text = [], highlights = [], selectable = [];
 export const TextView = { markdown(id, source) { text.push(source); return div(id); } };
 
 export function v_virtual_list(_id, count, _height, _key, render) {

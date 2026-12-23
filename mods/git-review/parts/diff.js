@@ -6,6 +6,7 @@ import { git, here } from "../lib/git.js";
 import { readChanges, readBranchChanges, fileDiff, commitFileDiff, unifiedRows, splitRows, commit, discard, ahead, push, listBranches, history, commitFiles, isImage, imageVersions, imageSize, fit } from "../lib/changes.js";
 import { icon } from "../lib/ui.js";
 import { caretColumn, codePosition, FileSearch } from "../lib/find.js";
+import { SplitSelection } from "../lib/split-selection.js";
 import { badge, checkbox } from "./changes.js";
 import { DiffMinimap } from "./minimap.js";
 
@@ -24,7 +25,7 @@ function literal(text) {
 function codeText(row, side, range, color) {
   const id = "diff-code-" + side + "-" + row.idx;
   // Keep empty lines selectable without adding a column to the file text.
-  const code = TextView.markdown(id, literal(row.text || " ")).raw_html(false).scrollable(false).selectable(true).cursor_text();
+  const code = TextView.markdown(id, literal(row.text || " ")).raw_html(false).scrollable(false).selectable(side === "unified").cursor_text();
   if (range && range.end > range.start) {
     // TextView expects UTF-16 offsets in the encoded Markdown source.
     const start = literal(row.text.slice(0, range.start)).length;
@@ -141,6 +142,7 @@ export class Diff {
 
   showFile(f) {
     this.resetFind();
+    this.clearSelection();
     if (f?.path !== this.file?.path) {
       this.activeSide = f?.status === "D" ? "left" : "right";
       this.findOrigin = null;
@@ -172,6 +174,7 @@ export class Diff {
       const d = tip ? await commitFileDiff(root, this.on, tip, f, this.fullFile, base) : await fileDiff(root, this.on, f, this.hasHead, this.fullFile);
       if (this.loadToken !== token) return;
       this.file = f; this.images = images; this.note = null;
+      this.clearSelection();
       if (d.lines) {
         this.rows = unifiedRows(d.lines).map((r, idx) => ({ ...r, idx }));
         this.split = splitRows(this.rows);
@@ -227,9 +230,68 @@ export class Diff {
 
   get displayRows() { return this.view === "split" ? this.split : this.rows; }
 
+  clearSelection() {
+    this.selection = null;
+    this.dragStart = null;
+  }
+
+  copySelection(cx) {
+    if (!this.selection || this.selection.empty || !this.handle.is_focused()) return false;
+    const text = this.selection.text();
+    if (!text) return false;
+    cx.write_to_clipboard(text);
+    return true;
+  }
+
+  // Split cells share a virtual list. Native selection walks both cells in
+  // row order, so handle Split drags on the viewport and lock the starting side.
+  splitPoint(e, side = e.local_position.x < e.bounds.width / 2 ? "left" : "right") {
+    const zoom = settings().zoom;
+    const p = e.local_position;
+    const x = p.x / zoom - (side === "right" ? this.splitColumnWidth + SCROLLBAR_WIDTH + 1 : 0);
+    const y = Math.floor((this.scroll.offset().y + p.y / zoom) / ROW);
+    const index = Math.max(0, Math.min(this.split.length - 1, y));
+    const item = this.split[index];
+    const row = item?.[side];
+    const offset = x < SPLIT_GUTTER ? 0 : x - SPLIT_GUTTER + this.offsetX;
+    // A click in a gap still anchors search at the opposite line.
+    const origin = y === index ? codePosition(row ?? item?.left ?? item?.right, offset, this.cellWidth) : null;
+    const column = y > index ? row?.text.length : origin?.column;
+    return { side, index, column: column ?? 0, x, row, origin };
+  }
+
+  startSelection(e, cx) {
+    if (!e.local_position || !e.bounds || !this.cellWidth) return;
+    const point = this.splitPoint(e);
+    if (point.x < 0 || point.x >= this.splitColumnWidth) return;
+    this.clearSelection();
+    this.activeSide = point.side;
+    this.findOrigin = point.origin;
+    this.showCaret = false;
+    this.resetFind();
+    if (point.row && point.origin && point.x >= SPLIT_GUTTER) {
+      this.selection = new SplitSelection(this.split, point.side, point, e.click_count ?? 1);
+      this.dragStart = e.position;
+      this.handle.focus();
+    }
+    cx.notify();
+  }
+
+  extendSelection(e, cx) {
+    if (!this.selection || !this.dragStart || !e.local_position) return;
+    if (!this.selection.dragging && !this.isCodeDrag(e)) return;
+    this.selection.dragging = true;
+    const point = this.splitPoint(e, this.selection.side);
+    const head = this.selection.head;
+    if (point.index === head.index && point.column === head.column) return;
+    this.selection.head = point;
+    cx.notify();
+  }
+
   // Herdr forbids event handlers in virtual rows. Observe drags on the viewport.
   trackCodeDrag(e, cx) {
     if (e.pressed_button !== "left") { this.dragStart = null; return; }
+    if (this.view === "split") { this.extendSelection(e, cx); return; }
     this.dragStart ??= e.position;
     if (this.showCaret && this.isCodeDrag(e)) {
       this.showCaret = false;
@@ -243,25 +305,24 @@ export class Diff {
 
   positionCaret(e, cx) {
     const dragged = this.isCodeDrag(e);
+    this.extendSelection(e, cx);
     this.dragStart = null;
+    if (this.selection && !this.selection.empty) return;
+    this.selection = null;
     const p = e.local_position, box = e.bounds;
     if (!p || !box || p.x < 0 || p.y < 0 || p.x >= box.width || p.y >= box.height) return;
     const zoom = settings().zoom;
-    const index = Math.floor((this.scroll.offset().y + p.y / zoom) / ROW);
-    const item = this.displayRows[index];
-    let row = item, x = p.x / zoom;
     if (this.view === "split") {
-      const side = p.x < box.width / 2 ? "left" : "right";
-      if (side === "right") x -= this.splitColumnWidth + SCROLLBAR_WIDTH + 1;
-      if (x < 0 || x >= this.splitColumnWidth) return;
-      this.activeSide = side;
-      row = item?.[side] ?? item?.left ?? item?.right;
-      x = x < SPLIT_GUTTER ? 0 : x - SPLIT_GUTTER + this.offsetX;
+      const point = this.splitPoint(e);
+      if (point.x < 0 || point.x >= this.splitColumnWidth) return;
+      this.activeSide = point.side;
+      this.findOrigin = point.origin;
     } else {
-      if (x >= box.width / zoom - SCROLLBAR_WIDTH) return;
-      x += this.unifiedX.offset().x - UNIFIED_GUTTER;
+      if (p.x / zoom >= box.width / zoom - SCROLLBAR_WIDTH) return;
+      const index = Math.floor((this.scroll.offset().y + p.y / zoom) / ROW);
+      const x = p.x / zoom + this.unifiedX.offset().x - UNIFIED_GUTTER;
+      this.findOrigin = codePosition(this.rows[index], x, this.cellWidth);
     }
-    this.findOrigin = codePosition(row, x, this.cellWidth);
     this.showCaret = Boolean(this.findOrigin) && !dragged && (e.click_count ?? 1) < 2;
     this.resetFind();
     cx.notify();
@@ -269,6 +330,7 @@ export class Diff {
 
   setView(view) {
     if (view === this.view) return;
+    this.clearSelection();
     this.splitDrag = null;
     this.view = view; setShared("git-review.view", view);
     this.search = null;
@@ -299,6 +361,7 @@ export class Diff {
 
   setFind(open, cx) {
     if (open) {
+      this.clearSelection();
       this.showCaret = false;
       this.findInput.focus();
       this.findInput.set_selected_range({ start: 0, end: this.findInput.value().length });
@@ -389,13 +452,14 @@ export class Diff {
     this.act(cx, () => push(this.root, this.on, upstream), "pushFailed");
   }
 
-  codeLine(row, side, th) {
+  codeLine(row, side, th, index) {
     // Both cells refer to the same row for unchanged lines.
     const active = side === "unified" || side === this.activeSide;
     const match = active ? this.search?.current : null;
     const column = active && this.showCaret && !match ? caretColumn(row, this.findOrigin) : null;
-    const range = match?.row === row ? match : null;
-    const color = match && th.ansi3.slice(0, 7) + "88";
+    const selected = this.selection?.side === side && !this.selection.empty ? this.selection.range(index) : null;
+    const range = selected ?? (match?.row === row ? match : null);
+    const color = selected ? this.selectionColor : match && th.ansi3.slice(0, 7) + "88";
     return div().relative().whitespace_nowrap().child(codeText(row, side, range, color))
       .when(column != null && window()?.active !== false, el => el.child(codeCaret(column * this.cellWidth, th)));
   }
@@ -410,7 +474,7 @@ export class Diff {
       .child(this.codeLine(r, "unified", th).flex_1().min_w(0));
   }
 
-  splitCell(r, side, th) {
+  splitCell(r, side, th, index) {
     if (!r) return div().flex_1().min_w(0).h_full().bg(th.raised + "80");
     const num = side === "left" ? r.old : r.new;
     const mark = side === "left" ? r.kind === "-" : r.kind === "+";
@@ -418,7 +482,7 @@ export class Diff {
       .when(mark, (e) => e.bg((side === "left" ? th.ansi1 : th.ansi2) + "18"))
       .child(div().w(36).flex_none().text_right().text_color(th.dim).child(num === undefined ? "" : String(num)))
       .child(div().relative().flex_1().min_w(0).h_full().overflow_hidden()
-        .child(this.codeLine(r, side, th).absolute().left(-this.offsetX).top(0).w(this.contentWidth)));
+        .child(this.codeLine(r, side, th, index).absolute().left(-this.offsetX).top(0).w(this.contentWidth)));
   }
 
   maxOffset() {
@@ -501,7 +565,7 @@ export class Diff {
       .when(Boolean(this.note) && !this.images, (el) => el.child(div().p(16).text_color(th.dim).child(this.note)))
       .when(!this.note, (el) => el.child(div().id("diff-code-area").flex_1().min_h(0).relative().font_family(font).text_size(12)
         .on_mouse_down_out((_e, cx) => {
-          if (this.showCaret) { this.showCaret = false; cx.notify(); }
+          if (this.showCaret || this.selection) { this.clearSelection(); this.showCaret = false; cx.notify(); }
         })
         .child(h_flex().absolute().top(0).left(0).w_full().h(1).opacity(0).overflow_hidden()
           .child(div().id("diff-cell-width").flex_none().whitespace_nowrap().child(FONT_SAMPLE)
@@ -511,6 +575,7 @@ export class Diff {
         }))
         .child(splitView
           ? div().id("split-viewport").absolute().inset_0().right(rail).bottom(10).overflow_hidden()
+            .on_mouse_down("left", (e, cx) => this.startSelection(e, cx))
             .on_window_mouse_move((e, cx) => this.trackCodeDrag(e, cx))
             .on_window_mouse_up("left", (e, cx) => this.positionCaret(e, cx))
             .on_size_change((s, cx) => {
@@ -522,12 +587,12 @@ export class Diff {
                 cx.notify();
               }
             })
-            .child(v_virtual_list("diff-split", this.split.length, ROW, (i) => `s:${i}`, (range) => this.split.slice(range.start, range.end).map((x) =>
+            .child(v_virtual_list("diff-split", this.split.length, ROW, (i) => `s:${i}`, (range) => this.split.slice(range.start, range.end).map((x, i) =>
             x.hunk ? div().w_full().px(10).h(ROW).flex_none().truncate().bg(th.raised).text_color(th.dim).child(x.hunk.text)
               : h_flex().w_full().h(ROW).flex_none()
-                .child(this.splitCell(x.left, "left", th)).child(div().w(SCROLLBAR_WIDTH).flex_none())
+                .child(this.splitCell(x.left, "left", th, range.start + i)).child(div().w(SCROLLBAR_WIDTH).flex_none())
                 .child(div().w(1).flex_none().h_full().bg(th.border))
-                .child(this.splitCell(x.right, "right", th)).child(div().w(SCROLLBAR_WIDTH).flex_none()))).track_scroll(this.scroll).absolute().inset_0())
+                .child(this.splitCell(x.right, "right", th, range.start + i)).child(div().w(SCROLLBAR_WIDTH).flex_none()))).track_scroll(this.scroll).absolute().inset_0())
           // Nested flex leaves size_full() with no height here; pin to the box instead.
           : div().id("diff-x").absolute().inset_0().right(rail).bottom(10).overflow_x_scroll().track_scroll(this.unifiedX)
             .on_window_mouse_move((e, cx) => this.trackCodeDrag(e, cx))
@@ -694,7 +759,9 @@ export class Diff {
     return v_flex().id("diff-dialog").size_full().bg(th.popover).text_color(th.foreground).text_size(13)
       .track_focus(this.handle)
       .on_key_down((e, cx) => {
-        if (e.keystroke === "ctrl-f" && (this.findOpen || this.file)) {
+        if (["ctrl-c", "cmd-c", "ctrl-insert"].includes(e.keystroke)) {
+          if (!this.copySelection(cx)) return;
+        } else if (e.keystroke === "ctrl-f" && (this.findOpen || this.file)) {
           if (!e.is_held) this.setFind(!this.findOpen, cx);
         } else if (e.keystroke === "escape" && this.findOpen) this.setFind(false, cx);
         else return;
