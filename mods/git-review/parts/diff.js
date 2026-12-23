@@ -517,6 +517,16 @@ export class Diff {
         .when(rail > 0, el => el.child(this.minimap.render(th).absolute().top(3).right(1)))));
   }
 
+  filePath(f, th) {
+    const copied = this.copiedPath === f.path;
+    return h_flex().id("copy-file-path").min_w(0).h(26).gap(6).items_center().rounded(4).cursor_pointer()
+      .hover(s => s.bg(th.hover)).tooltip(t("copyRelativePath"))
+      .on_click((_e, cx) => { cx.write_to_clipboard(f.path); this.copiedPath = f.path; cx.notify(); })
+      .on_hover((over, cx) => { if (!over && this.copiedPath) { this.copiedPath = null; cx.notify(); } })
+      .child(div().min_w(0).truncate().text_size(12.5).child(f.from ? `${f.from} → ${f.path}` : f.path))
+      .child(icon(copied ? "check" : "copy", 14).text_color(copied ? th.ansi2 : th.muted));
+  }
+
   fileRow(f, th, { selectable }) {
     const parts = f.path.split("/"), name = parts.pop(), active = this.file?.path === f.path, arming = this.confirm === f.path;
     return h_flex().id(`f-${f.path}`).h(30).flex_none().mx(4).px(6).gap(8).items_center().rounded(4).cursor_pointer()
@@ -669,7 +679,7 @@ export class Diff {
           .child(this.tab === "changes" ? this.changesList(th) : this.historyList(th)))
         .child(v_flex().flex_1().min_w(0).h_full()
           .when(Boolean(f), (el) => el.child(h_flex().h(36).flex_none().px(12).gap(8).items_center().border_b(1).border_color(th.border)
-            .child(badge(f.status, th)).child(div().flex_1().min_w(0).truncate().text_size(12.5).child(f.from ? `${f.from} → ${f.path}` : f.path))
+            .child(badge(f.status, th)).child(this.filePath(f, th)).child(div().flex_1())
             .child(div().text_size(11).text_color(th.ansi2).child(`+${f.add}`)).child(div().text_size(11).text_color(th.ansi1).child(`-${f.del}`))))
           .when(this.findOpen, el => el.child(this.findBar(th)))
           .child(this.diffBody(th))))
