@@ -15,6 +15,16 @@ const { Diff } = await import("../mods/git-review/parts/diff.js");
 const { unifiedRows, splitRows } = await import("../mods/git-review/lib/changes.js");
 hooks.deregister();
 
+test("Diff rows expand tabs to four-column stops without changing spaces or long lines", () => {
+  const longLine = " ".repeat(128) + "x".repeat(4096);
+  const rows = unifiedRows(["@@ -1,2 +1,2 @@", " " + longLine, "-\ta\t\tb", "+abcd\txy\tz"]);
+  const split = splitRows(rows);
+  assert.equal(split[1].left.text, longLine);
+  assert.equal(split[1].right.text, longLine);
+  assert.equal(split[2].left.text, "    a       b");
+  assert.equal(split[2].right.text, "abcd    xy  z");
+});
+
 test("Changing file order keeps the selected file, commit and checkboxes", () => {
   const file = { path: "z.js" }, other = { path: "src/a.js" };
   const commit = { hash: "abc" };

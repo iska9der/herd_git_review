@@ -6,8 +6,18 @@ import * as fs from "fs/promises";
 import { git, READ } from "./git.js";
 
 export const countLines = (text) => (text ? text.split("\n").length - Number(text.endsWith("\n")) : 0);
-// Text draws a tab as nothing: pad each to the next 4-column stop.
-const untab = (text) => text.replace(/[^\t]*\t/g, (s) => s.slice(0, -1).padEnd((s.length - 1) - (s.length - 1) % 4 + 4));
+
+// Match only tabs. Scanning for a prefix before each tab made long lines quadratic.
+function untab(text) {
+  if (!text.includes("\t")) return text;
+  let extra = 0;
+  return text.replace(/\t/g, (_, offset) => {
+    const spaces = 4 - (offset + extra) % 4;
+    extra += spaces - 1;
+    return " ".repeat(spaces);
+  });
+}
+
 const IMAGE = /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i;
 export const isImage = (path) => IMAGE.test(path);
 
