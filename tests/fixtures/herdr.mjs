@@ -1,0 +1,28 @@
+// Only simulate the layout rule that "herdr-app check" skips for deferred rows.
+export let InputState, Input, TextareaState, Textarea, Popover, ScrollHandle, VirtualListScrollHandle, set_theme;
+export let image, svg, theme, shared, setShared, appHome, exec, readTextFile, spaces, panes, focused;
+export const settings = () => ({ zoom: 1 });
+export const window = () => ({ active: true });
+
+let renderingRows = false;
+export function div(id) {
+  const element = new Proxy({}, {
+    get: (_, method) => (...args) => {
+      if (renderingRows && method.startsWith("on_")) throw new Error(`${method} in virtual row`);
+      if (method === "when" && args[0]) args[1](element);
+      return element;
+    }
+  });
+  return element;
+}
+export const h_flex = div, v_flex = div;
+export const Scrollbar = { horizontal: div, vertical: div };
+export const text = [];
+export const TextView = { markdown(id, source) { text.push(source); return div(id); } };
+
+export function v_virtual_list(_id, count, _height, _key, render) {
+  renderingRows = true;
+  try { render({ start: 0, end: count }); }
+  finally { renderingRows = false; }
+  return div();
+}

@@ -1,6 +1,29 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { FileSearch } from "../mods/git-review/lib/find.js";
+import { caretColumn, codePosition, FileSearch } from "../mods/git-review/lib/find.js";
+
+test("The caret snaps to the nearest column and stays inside the line", () => {
+  const row = { old: 4, new: 6, text: "  hit" };
+  const click = x => codePosition(row, x, 7.25);
+  assert.equal(click(-12).column, 0);
+  assert.equal(click(10).column, 1);
+  assert.deepEqual(click(11), { old: 4, new: 6, column: 2 });
+  assert.equal(click(400).column, 5);
+  assert.equal(codePosition({ new: 1, text: "" }, 100, 8).column, 0);
+  assert.equal(codePosition({ kind: "@", text: "@@" }, 20, 8), null);
+  assert.equal(codePosition(undefined, 20, 8), null);
+  assert.equal(codePosition(row, 10, 0), null);
+});
+
+test("The caret follows the clicked version across context reloads and shorter lines", () => {
+  const row = { old: 7, text: "hit hit" };
+  const origin = codePosition(row, 32, 8);
+  assert.equal(caretColumn({ ...row }, origin), 4);
+  assert.equal(caretColumn({ new: 7, text: "hit hit" }, origin), null);
+  assert.equal(caretColumn({ ...row, text: "ab" }, origin), 2);
+  assert.equal(caretColumn(row, null), null);
+  assert.equal(new FileSearch([row], "hit", null, origin).move().start, 4);
+});
 
 test("Unified finds literal text in both versions, advances within a line and wraps", () => {
   const removed = { kind: "-", text: "🔎 A.b a.b" };

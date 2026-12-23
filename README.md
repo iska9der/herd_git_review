@@ -23,6 +23,7 @@ To check the mod from the root of this package, run `herdr-app check mods/git-re
 - Press **Ctrl+F** in **Changes** or **History** to search the selected file from your last click in the code. **Next** (**Enter**) searches forward and **Prev** (**Shift+Enter**) searches backward. Both wrap around. Search ignores case and temporarily shows **Full file**. Press **Ctrl+F** again, press **Esc** or click **×** to close search and restore the previous mode.
 - **Unified** searches both versions. In **Split**, click a column to search only that version. A muted border marks the active column. The right column starts active unless the file was deleted. Click anywhere in the code to change the starting position without clearing the query.
 - In **Changes** and **History**, the minimap marks additions and deletions in the displayed diff. Click it to jump to the nearest change, or hold the left mouse button and drag to scroll. **Changes only** maps the displayed hunks. **Full file** maps their positions across the whole file.
+- Click the code in **Unified** or **Split** to place a blinking caret at the starting point for search. Selecting text or clicking outside the code hides the caret. The diff stays read-only.
 - Drag across text in either view to select and copy part of a line.
 
 ## Differences from the original 2code panel

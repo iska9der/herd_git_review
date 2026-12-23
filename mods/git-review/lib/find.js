@@ -4,6 +4,18 @@ function sameLine(row, origin) {
     (origin.new != null && row.new === origin.new));
 }
 
+export function codePosition(row, x, cellWidth) {
+  if (!cellWidth || (row?.old == null && row?.new == null)) return null;
+  const column = Math.max(0, Math.min(row.text.length, Math.round(x / cellWidth)));
+  return { old: row.old, new: row.new, column };
+}
+
+export function caretColumn(row, origin) {
+  if (!origin || row.old !== origin.old || row.new !== origin.new) return null;
+  // A refresh can shorten the line while keeping its line numbers.
+  return Math.min(origin.column, row.text.length);
+}
+
 export class FileSearch {
   constructor(rows, query, side = null, origin = null) {
     this.query = query;

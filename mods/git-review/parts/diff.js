@@ -1,11 +1,11 @@
 import { div, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Popover, Scrollbar, ScrollHandle, TextView, VirtualListScrollHandle, v_virtual_list, set_theme } from "gpui-base";
-import { theme, settings, shared, setShared, appHome } from "herdr";
+import { theme, settings, shared, setShared, appHome, window } from "herdr";
 import { t } from "../lib/i18n.js";
 import { git, here } from "../lib/git.js";
 import { readChanges, readBranchChanges, fileDiff, commitFileDiff, unifiedRows, splitRows, commit, discard, ahead, push, listBranches, history, commitFiles, isImage, imageVersions, imageSize, fit } from "../lib/changes.js";
 import { icon } from "../lib/ui.js";
-import { FileSearch } from "../lib/find.js";
+import { caretColumn, codePosition, FileSearch } from "../lib/find.js";
 import { badge, checkbox } from "./changes.js";
 import { DiffMinimap } from "./minimap.js";
 
@@ -21,16 +21,25 @@ function literal(text) {
   return text.replace(/[^\p{L}\p{N}]/gu, ch => "&#" + ch.codePointAt(0) + ";");
 }
 
-function codeText(row, side, match, th) {
+function codeText(row, side, range, color) {
   const id = "diff-code-" + side + "-" + row.idx;
-  const code = TextView.markdown(id, literal(row.text)).raw_html(false).scrollable(false).selectable(true).cursor_text();
-  if (match?.row === row) {
+  // Keep empty lines selectable without adding a column to the file text.
+  const code = TextView.markdown(id, literal(row.text || " ")).raw_html(false).scrollable(false).selectable(true).cursor_text();
+  if (range && range.end > range.start) {
     // TextView expects UTF-16 offsets in the encoded Markdown source.
-    const start = literal(row.text.slice(0, match.start)).length;
-    const end = start + literal(row.text.slice(match.start, match.end)).length;
-    code.highlight_range(start, end, th.ansi3.slice(0, 7) + "88");
+    const start = literal(row.text.slice(0, range.start)).length;
+    const end = start + literal((row.text || " ").slice(range.start, range.end)).length;
+    code.highlight_range(start, end, color);
   }
   return code;
+}
+
+function codeCaret(x, th) {
+  const zoom = settings().zoom;
+  // Clip the center of the blinking block to one window pixel at any zoom.
+  return div().absolute().left(Math.round(x * zoom) / zoom).top(2).w(1 / zoom).h(ROW - 4).overflow_hidden()
+    .child(div().absolute().left(-4).top(-2).w(ROW).text_size(16).line_height(`${ROW}px`)
+      .text_color(th.foreground).frames(["█", " "], 500));
 }
 
 function setSelectionColor(base, selection) {
@@ -218,8 +227,23 @@ export class Diff {
 
   get displayRows() { return this.view === "split" ? this.split : this.rows; }
 
-  // The viewport observes releases over selectable text without intercepting selection.
-  positionSearch(e, cx) {
+  // Herdr forbids event handlers in virtual rows. Observe drags on the viewport.
+  trackCodeDrag(e, cx) {
+    if (e.pressed_button !== "left") { this.dragStart = null; return; }
+    this.dragStart ??= e.position;
+    if (this.showCaret && this.isCodeDrag(e)) {
+      this.showCaret = false;
+      cx.notify();
+    }
+  }
+
+  isCodeDrag(e) {
+    return this.dragStart && Math.hypot(e.position.x - this.dragStart.x, e.position.y - this.dragStart.y) >= 3 * settings().zoom;
+  }
+
+  positionCaret(e, cx) {
+    const dragged = this.isCodeDrag(e);
+    this.dragStart = null;
     const p = e.local_position, box = e.bounds;
     if (!p || !box || p.x < 0 || p.y < 0 || p.x >= box.width || p.y >= box.height) return;
     const zoom = settings().zoom;
@@ -229,7 +253,7 @@ export class Diff {
     if (this.view === "split") {
       const side = p.x < box.width / 2 ? "left" : "right";
       if (side === "right") x -= this.splitColumnWidth + SCROLLBAR_WIDTH + 1;
-      if (x >= this.splitColumnWidth) return;
+      if (x < 0 || x >= this.splitColumnWidth) return;
       this.activeSide = side;
       row = item?.[side] ?? item?.left ?? item?.right;
       x = x < SPLIT_GUTTER ? 0 : x - SPLIT_GUTTER + this.offsetX;
@@ -237,9 +261,8 @@ export class Diff {
       if (x >= box.width / zoom - SCROLLBAR_WIDTH) return;
       x += this.unifiedX.offset().x - UNIFIED_GUTTER;
     }
-    this.findOrigin = row && (row.old != null || row.new != null)
-      ? { old: row.old, new: row.new, column: Math.max(0, Math.round(x / this.cellWidth)) }
-      : null;
+    this.findOrigin = codePosition(row, x, this.cellWidth);
+    this.showCaret = Boolean(this.findOrigin) && !dragged && (e.click_count ?? 1) < 2;
     this.resetFind();
     cx.notify();
   }
@@ -276,6 +299,7 @@ export class Diff {
 
   setFind(open, cx) {
     if (open) {
+      this.showCaret = false;
       this.findInput.focus();
       this.findInput.set_selected_range({ start: 0, end: this.findInput.value().length });
     } else this.handle.focus();
@@ -365,6 +389,17 @@ export class Diff {
     this.act(cx, () => push(this.root, this.on, upstream), "pushFailed");
   }
 
+  codeLine(row, side, th) {
+    // Both cells refer to the same row for unchanged lines.
+    const active = side === "unified" || side === this.activeSide;
+    const match = active ? this.search?.current : null;
+    const column = active && this.showCaret && !match ? caretColumn(row, this.findOrigin) : null;
+    const range = match?.row === row ? match : null;
+    const color = match && th.ansi3.slice(0, 7) + "88";
+    return div().relative().whitespace_nowrap().child(codeText(row, side, range, color))
+      .when(column != null && window()?.active !== false, el => el.child(codeCaret(column * this.cellWidth, th)));
+  }
+
   lineRow(r, th) {
     if (r.kind === "@" || r.kind === "") return div().w_full().px(10).h(ROW).flex_none().truncate().bg(th.raised).text_color(th.dim).child(r.text);
     return h_flex().w_full().h(ROW).flex_none().gap(8).cursor_text()
@@ -372,20 +407,18 @@ export class Diff {
       .child(div().w(36).flex_none().text_right().text_color(th.dim).child(r.old === undefined ? "" : String(r.old)))
       .child(div().w(36).flex_none().text_right().text_color(th.dim).child(r.new === undefined ? "" : String(r.new)))
       .child(div().w(10).flex_none().text_color(th.dim).child(r.kind === " " ? "" : r.kind))
-      .child(div().flex_1().min_w(0).whitespace_nowrap().child(codeText(r, "unified", this.search?.current, th)));
+      .child(this.codeLine(r, "unified", th).flex_1().min_w(0));
   }
 
   splitCell(r, side, th) {
     if (!r) return div().flex_1().min_w(0).h_full().bg(th.raised + "80");
     const num = side === "left" ? r.old : r.new;
     const mark = side === "left" ? r.kind === "-" : r.kind === "+";
-    // Both cells refer to the same row for unchanged lines.
-    const match = side === this.activeSide ? this.search?.current : null;
     return h_flex().flex_1().min_w(0).h_full().gap(8).overflow_hidden().cursor_text()
       .when(mark, (e) => e.bg((side === "left" ? th.ansi1 : th.ansi2) + "18"))
       .child(div().w(36).flex_none().text_right().text_color(th.dim).child(num === undefined ? "" : String(num)))
       .child(div().relative().flex_1().min_w(0).h_full().overflow_hidden()
-        .child(div().absolute().left(-this.offsetX).top(0).w(this.contentWidth).whitespace_nowrap().child(codeText(r, side, match, th))));
+        .child(this.codeLine(r, side, th).absolute().left(-this.offsetX).top(0).w(this.contentWidth)));
   }
 
   maxOffset() {
@@ -466,7 +499,10 @@ export class Diff {
           .child(div().text_size(11).text_color(th.dim).child(label))
           .child(this.images[k] ? image(this.images[k].rel).w(this.images[k].w).h(this.images[k].h).flex_none() : div().h(60).text_color(th.dim).child("—"))))))
       .when(Boolean(this.note) && !this.images, (el) => el.child(div().p(16).text_color(th.dim).child(this.note)))
-      .when(!this.note, (el) => el.child(div().flex_1().min_h(0).relative().font_family(font).text_size(12)
+      .when(!this.note, (el) => el.child(div().id("diff-code-area").flex_1().min_h(0).relative().font_family(font).text_size(12)
+        .on_mouse_down_out((_e, cx) => {
+          if (this.showCaret) { this.showCaret = false; cx.notify(); }
+        })
         .child(h_flex().absolute().top(0).left(0).w_full().h(1).opacity(0).overflow_hidden()
           .child(div().id("diff-cell-width").flex_none().whitespace_nowrap().child(FONT_SAMPLE)
             .on_size_change(s => { this.cellWidth = s.width / settings().zoom / FONT_SAMPLE.length; })))
@@ -475,7 +511,8 @@ export class Diff {
         }))
         .child(splitView
           ? div().id("split-viewport").absolute().inset_0().right(rail).bottom(10).overflow_hidden()
-            .on_window_mouse_up("left", (e, cx) => this.positionSearch(e, cx))
+            .on_window_mouse_move((e, cx) => this.trackCodeDrag(e, cx))
+            .on_window_mouse_up("left", (e, cx) => this.positionCaret(e, cx))
             .on_size_change((s, cx) => {
               const width = Math.max(0, (s.width / settings().zoom - 1) / 2 - SCROLLBAR_WIDTH);
               if (this.splitColumnWidth !== width) {
@@ -493,7 +530,8 @@ export class Diff {
                 .child(this.splitCell(x.right, "right", th)).child(div().w(SCROLLBAR_WIDTH).flex_none()))).track_scroll(this.scroll).absolute().inset_0())
           // Nested flex leaves size_full() with no height here; pin to the box instead.
           : div().id("diff-x").absolute().inset_0().right(rail).bottom(10).overflow_x_scroll().track_scroll(this.unifiedX)
-            .on_window_mouse_up("left", (e, cx) => this.positionSearch(e, cx))
+            .on_window_mouse_move((e, cx) => this.trackCodeDrag(e, cx))
+            .on_window_mouse_up("left", (e, cx) => this.positionCaret(e, cx))
             .child(div().w_full().min_w(Math.max(400, this.contentWidth + 120)).h_full()
             // The outer horizontal scroller also responds to an ordinary vertical wheel.
             .on_scroll_wheel((e, cx) => {

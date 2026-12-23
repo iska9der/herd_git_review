@@ -102,7 +102,7 @@ export function unifiedRows(lines) {
   return lines.map((line) => {
     const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line);
     if (m) { o = +m[1]; n = +m[2]; return { kind: "@", text: line }; }
-    const kind = line[0], text = untab(line.slice(1)) || " ";
+    const kind = line[0], text = untab(line.slice(1));
     if (kind === "-") return { kind, old: o++, text };
     if (kind === "+") return { kind, new: n++, text };
     if (kind === " ") return { kind, old: o++, new: n++, text };
