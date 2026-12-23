@@ -6,6 +6,7 @@ import { git, here } from "../lib/git.js";
 import { readChanges, readBranchChanges, fileDiff, commitFileDiff, unifiedRows, splitRows, commit, discard, ahead, push, listBranches, history, commitFiles, isImage, imageVersions, imageSize, fit } from "../lib/changes.js";
 import { icon } from "../lib/ui.js";
 import { caretColumn, codePosition, FileSearch } from "../lib/find.js";
+import { sortFiles } from "../lib/file-sort.js";
 import { SplitSelection } from "../lib/split-selection.js";
 import { badge, checkbox } from "./changes.js";
 import { DiffMinimap } from "./minimap.js";
@@ -15,6 +16,9 @@ const SCROLLBAR_WIDTH = 12;
 const UNIFIED_GUTTER = 36 + 36 + 10 + 3 * 8;
 const SPLIT_GUTTER = 36 + 8;
 const FONT_SAMPLE = "0".repeat(100);
+const SORT_SETTING = "git-review.fileSort";
+const SORT_LABELS = { path: "sortPath", name: "sortName", status: "sortStatus", changes: "sortChanges" };
+const FILE_SORT_KEYS = Object.keys(SORT_LABELS);
 
 function literal(text) {
   // Markdown character references preserve spaces as literal text, including
@@ -66,6 +70,9 @@ export class Diff {
     this.tab = p.tab === "history" ? "history" : "changes";
     this.selectedBranch = null;
     this.branchMenuOpen = false;
+    this.sortMenuOpen = false;
+    const savedSort = shared(SORT_SETTING);
+    this.fileSort = FILE_SORT_KEYS.includes(savedSort) ? savedSort : "path";
     this.view = (shared("git-review.view") ?? localStorage.getItem("view")) === "split" ? "split" : "unified";
     this.full = (shared("git-review.context") ?? localStorage.getItem("context")) === "full";
     this.files = []; this.excluded = new Set(); this.commits = []; this.commit = null; this.commitFiles = [];
@@ -119,7 +126,8 @@ export class Diff {
           branch ? null : ahead(this.root, this.on)
         ]);
         if (this.reloadRequest !== request) return;
-        const { files, hasHead, comparison } = changes;
+        const { hasHead, comparison } = changes;
+        const files = sortFiles(changes.files, this.fileSort);
         this.changesRoot = changes.root ?? this.root;
         this.comparison = comparison; this.files = files; this.hasHead = hasHead; this.ahead = outgoing;
         if (!branch) {
@@ -197,6 +205,7 @@ export class Diff {
 
   setTab(tab, cx, branch = this.selectedBranch) {
     if (this.tab === tab && this.selectedBranch?.ref === branch?.ref) return;
+    this.sortMenuOpen = false;
     this.selectedBranch = branch;
     this.changesRoot = null; this.comparison = null; this.files = []; this.ahead = null; this.confirm = null;
     this.reloadRequest = null; this.commits = []; this.loadingFiles = false;
@@ -216,9 +225,9 @@ export class Diff {
       try {
         const files = await commitFiles(this.root, this.on, c.hash);
         if (this.commitRequest !== request || this.commit !== c) return;
-        this.commitFiles = files;
+        this.commitFiles = sortFiles(files, this.fileSort);
         this.loadingFiles = false;
-        if (files.length) await this.openFile(files[0], cx);
+        if (this.commitFiles.length) await this.openFile(this.commitFiles[0], cx);
       } catch (e) {
         if (this.commitRequest !== request || this.commit !== c) return;
         this.loadingFiles = false; this.error = String(e?.message ?? e);
@@ -648,6 +657,37 @@ export class Diff {
       .child(badge(f.status, th));
   }
 
+  setFileSort(key, cx) {
+    this.sortMenuOpen = false;
+    if (key !== this.fileSort) {
+      this.fileSort = key;
+      this.files = sortFiles(this.files, key);
+      this.commitFiles = sortFiles(this.commitFiles, key);
+      setShared(SORT_SETTING, key);
+    }
+    cx.notify();
+  }
+
+  fileSortMenu(th) {
+    const trigger = h_flex().id("file-sort-trigger").h(24).flex_none().px(5).gap(5).items_center().rounded(4)
+      .text_size(12).text_color(th.muted).cursor_pointer().hover(s => s.bg(th.hover).text_color(th.foreground))
+      .tooltip(t("sortFiles")).child(icon("arrow-down-wide-narrow", 14))
+      .child(t(SORT_LABELS[this.fileSort])).child(icon("chevron-down", 12));
+    const option = key => {
+      const active = this.fileSort === key;
+      return h_flex().id("sort-" + key).h(28).px(7).items_center().rounded(4).cursor_pointer()
+        .when(active, row => row.bg(th.selected)).hover(s => s.bg(th.hover))
+        .when(key === "changes", row => row.tooltip(t("sortChangesHint")))
+        .on_click((_e, cx) => this.setFileSort(key, cx))
+        .child(div().flex_1().child(t(SORT_LABELS[key])))
+        .when(active, row => row.child(icon("check", 13).text_color(th.accent)));
+    };
+    return Popover.new("file-sort").anchor("top_right").open(this.sortMenuOpen)
+      .on_open_change((open, cx) => { this.sortMenuOpen = open; cx.notify(); }).trigger(trigger)
+      .when(this.sortMenuOpen, el => el.content(v_flex().w(156).p(4).rounded(6).border_1().border_color(th.border)
+        .bg(th.popover).shadow_sm().children(FILE_SORT_KEYS.map(option))));
+  }
+
   changesList(th) {
     const editable = this.canEditChanges;
     const noCommonCommit = this.comparison && !this.comparison.base;
@@ -659,7 +699,9 @@ export class Diff {
     return v_flex().size_full()
       .child(h_flex().h(36).flex_none().px(10).gap(8).items_center().border_b(1).border_color(th.border)
         .when(editable && this.files.length > 0, (el) => el.child(checkbox("inc-all", all, th, (cx) => { this.excluded = this.excluded.size ? new Set() : new Set(this.files.map((f) => f.path)); cx.notify(); })))
-        .child(div().text_size(12).text_color(th.muted).child(hasFileList ? t("changedFiles", { count: this.files.length }) : t("files"))))
+        .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(th.muted)
+          .child(hasFileList ? t("changedFiles", { count: this.files.length }) : t("files")))
+        .child(this.fileSortMenu(th)))
       .when(this.selectedBranch && hasFileList, el => el.child(div().px(10).py(5).text_size(12).text_color(th.muted)
         .child(this.comparison ? t("branchComparison", { branch: this.branch }) : t("worktreeChanges"))))
       .child(v_flex().id("dlg-files").flex_1().min_h(0).py(4).overflow_y_scrollbar().children(this.files.map((f) => this.fileRow(f, th, { selectable: editable })))
@@ -692,9 +734,10 @@ export class Diff {
         el => el.child(div().p(10).text_size(12).text_color(th.dim).child(t("noFileChanges"))));
     return v_flex().size_full().min_h(0).child(commits)
       .child(h_flex().h(30).flex_none().px(10).gap(8).items_center().border_t(1).border_b(1).border_color(th.border)
-        .child(div().font_semibold().child(t("files")))
-        .when(Boolean(this.commit), el => el.child(div().truncate().text_size(11).text_color(th.muted)
-          .child(`${this.commit.short} · ${this.commit.subject}`))))
+        .child(div().flex_none().font_semibold().child(t("files")))
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(th.muted)
+          .child(this.commit ? `${this.commit.short} · ${this.commit.subject}` : ""))
+        .child(this.fileSortMenu(th)))
       .child(files);
   }
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
-import { text, highlights, selectable } from "./fixtures/herdr.mjs";
+import { text, highlights, selectable, shared } from "./fixtures/herdr.mjs";
 
 const hooks = registerHooks({
   resolve(name, context, next) {
@@ -14,6 +14,23 @@ const hooks = registerHooks({
 const { Diff } = await import("../mods/git-review/parts/diff.js");
 const { unifiedRows, splitRows } = await import("../mods/git-review/lib/changes.js");
 hooks.deregister();
+
+test("Changing file order keeps the selected file, commit and checkboxes", () => {
+  const file = { path: "z.js" }, other = { path: "src/a.js" };
+  const commit = { hash: "abc" };
+  const diff = Object.assign(new Diff(), {
+    file, commit, fileSort: "path", sortMenuOpen: true,
+    files: [file, other], commitFiles: [file, other], excluded: new Set([other.path])
+  });
+  diff.setFileSort("name", { notify() {} });
+  assert.equal(shared("git-review.fileSort"), "name");
+  assert.equal(diff.sortMenuOpen, false);
+  assert.deepEqual(diff.files, [other, file]);
+  assert.deepEqual(diff.commitFiles, [other, file]);
+  assert.equal(diff.file, file);
+  assert.equal(diff.commit, commit);
+  assert.deepEqual([...diff.excluded], [other.path]);
+});
 
 for (const view of ["split", "unified"]) {
   test(`History renders an added file in ${view} without registering handlers in virtual rows`, () => {

@@ -1,6 +1,9 @@
 // Only simulate the layout rule that "herdr-app check" skips for deferred rows.
 export let InputState, Input, TextareaState, Textarea, Popover, ScrollHandle, VirtualListScrollHandle, set_theme;
-export let image, svg, theme, shared, setShared, appHome, exec, readTextFile, spaces, panes, focused;
+export let image, svg, theme, appHome, exec, readTextFile, spaces, panes, focused;
+const preferences = new Map();
+export const shared = key => preferences.get(key);
+export const setShared = (key, value) => preferences.set(key, value);
 export const settings = () => ({ zoom: 1 });
 export const window = () => ({ active: true });
 
