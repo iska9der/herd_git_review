@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
-import { text, highlights, selectable, shared } from "./fixtures/herdr.mjs";
+import { exec, text, highlights, selectable, shared } from "./fixtures/herdr.mjs";
 
 const hooks = registerHooks({
   resolve(name, context, next) {
@@ -12,8 +12,64 @@ const hooks = registerHooks({
   }
 });
 const { Diff } = await import("../mods/git-review/parts/diff.js");
+const { DiffMinimap } = await import("../mods/git-review/parts/minimap.js");
 const { unifiedRows, splitRows } = await import("../mods/git-review/lib/changes.js");
 hooks.deregister();
+
+function scrollFixture(view, height = 100, offset = 0) {
+  const jumps = [];
+  const scroll = {
+    viewport_size: () => ({ height }),
+    content_size: () => ({ height: 800 }),
+    offset: () => ({ y: offset }),
+    scroll_to_item: (...args) => jumps.push(args)
+  };
+  const cx = { notify() {}, timer: { every() {} } };
+  const minimap = new DiffMinimap("test", scroll, 20, cx);
+  const diff = Object.assign(new Diff(), { view, scroll, minimap, full: true, hasHead: true });
+  return { diff, scroll, cx, jumps };
+}
+
+for (const view of ["split", "unified"]) {
+  test(`Opening a file in ${view} reveals the first offscreen edit only once`, async t => {
+    const { diff, cx, jumps } = scrollFixture(view);
+    if (view === "unified") diff.commit = { hash: "abc" };
+    const file = { path: "example.txt", status: "M" };
+    const stdout = "@@ -1,40 +1,40 @@\n" + " same\n".repeat(12) + "-old\n+new\n" + " same\n".repeat(26) + "-last\n+end\n";
+    t.after(() => exec.mock.resetCalls());
+    t.after(() => exec.mock.restore());
+    exec.mock.mockImplementation(async () => ({ code: 0, stdout }));
+    await diff.openFile(file, cx);
+    diff.minimap.updateViewport(cx);
+    await diff.openFile(file, cx, "refresh");
+    await diff.openFile(file, cx, "context");
+    assert.deepEqual(jumps, [[13, "center"]]);
+  });
+}
+
+test("A visible first change stays in place even when later changes are offscreen", () => {
+  const { diff, jumps } = scrollFixture("split", 100, 20);
+  const rows = unifiedRows(["@@ -1 +1 @@", " a", " b", " c", " d", "+visible", " e", "-later"]);
+  diff.minimap.setRows(splitRows(rows), { revealFirst: true });
+  diff.minimap.setRows([{ kind: " " }], { revealFirst: true });
+  assert.deepEqual(jumps, []);
+});
+
+test("The first layout reveals a pending change unless a different file replaces it", () => {
+  const { diff, cx, scroll, jumps } = scrollFixture("unified", 0);
+  const rows = unifiedRows([...Array(20).fill(" same"), "+added"]);
+  diff.minimap.setRows(rows, { revealFirst: true });
+  assert.deepEqual(jumps, []);
+  scroll.viewport_size = () => ({ height: 100 });
+  diff.minimap.updateViewport(cx);
+  assert.deepEqual(jumps, [[20, "center"]]);
+  scroll.viewport_size = () => ({ height: 0 });
+  diff.minimap.setRows(rows, { revealFirst: true });
+  diff.showFile(null);
+  scroll.viewport_size = () => ({ height: 100 });
+  diff.minimap.updateViewport(cx);
+  assert.equal(jumps.length, 1);
+});
 
 test("Diff rows expand tabs to four-column stops without changing spaces or long lines", () => {
   const longLine = " ".repeat(128) + "x".repeat(4096);

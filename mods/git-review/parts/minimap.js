@@ -7,14 +7,15 @@ const WIDTH = 25;
 
 // The minimap uses displayed row indices, the same coordinates as the virtual list.
 export class DiffMinimap {
-  constructor(id, scroll, cx) {
+  constructor(id, scroll, rowHeight, cx) {
     this.id = id;
     this.scroll = scroll;
+    this.rowHeight = rowHeight;
     this.setRows([]);
     cx.timer.every(100, cx => this.updateViewport(cx));
   }
 
-  setRows(rows) {
+  setRows(rows, { revealFirst = false } = {}) {
     const marks = new Map();
     rows.forEach((row, index) => {
       const removed = row.kind === "-" || row.left?.kind === "-";
@@ -30,14 +31,30 @@ export class DiffMinimap {
     this.rowCount = rows.length;
     this.dragY = null;
     this.viewport = { top: 0, height: 0 };
+    this.revealPending = revealFirst && this.marks.length > 0;
+    if (this.revealPending) this.revealFirstChange();
   }
 
   get railWidth() { return this.marks.length ? WIDTH + 3 : 0; }
+
+  revealFirstChange() {
+    // The handle reports zero until the list has been laid out once.
+    const height = this.scroll.viewport_size().height;
+    if (!height) return;
+    this.revealPending = false;
+    const index = this.marks[0].row;
+    const top = index * this.rowHeight;
+    const offset = this.scroll.offset().y;
+    if (top < offset || top + this.rowHeight > offset + height) {
+      this.scroll.scroll_to_item(index, "center");
+    }
+  }
 
   updateViewport(cx) {
     if (!this.marks.length) return;
     const content = this.scroll.content_size().height, visible = this.scroll.viewport_size().height;
     if (!content || !visible) return;
+    if (this.revealPending) this.revealFirstChange();
     const height = Math.min(HEIGHT, Math.max(4, Math.round(HEIGHT * visible / content)));
     const fraction = Math.max(0, Math.min(1, this.scroll.offset().y / Math.max(1, content - visible)));
     const top = Math.round((HEIGHT - height) * fraction);

@@ -57,7 +57,7 @@ export class Diff {
   init(p, cx) {
     this.scroll = VirtualListScrollHandle.new();
     this.unifiedX = ScrollHandle.new();
-    this.minimap = new DiffMinimap("diff-minimap", this.scroll, cx);
+    this.minimap = new DiffMinimap("diff-minimap", this.scroll, ROW, cx);
     const base = cx.theme();
     this.originalSelection = base.colors.selection;
     this.selectionColor = theme().accent.slice(0, 7) + "88";
@@ -134,7 +134,7 @@ export class Diff {
           for (const path of this.excluded) if (!files.some(f => f.path === path)) this.excluded.delete(path);
         }
         const selected = this.file && files.find(f => f.path === this.file.path);
-        if (selected && refresh) await this.openFile(selected, cx, true);
+        if (selected && refresh) await this.openFile(selected, cx, "refresh");
         else if (!selected) await this.openFile(files[0] ?? null, cx);
       }
     } catch (e) {
@@ -163,8 +163,8 @@ export class Diff {
     this.file = f; this.rows = []; this.split = []; this.note = null; this.images = null;
   }
 
-  async openFile(f, cx, keepPosition = false) {
-    if (!keepPosition) this.showFile(f);
+  async openFile(f, cx, reason = "open") {
+    if (reason !== "refresh") this.showFile(f);
     cx.notify();
     if (!f) return;
     const token = this.loadToken = {};
@@ -192,7 +192,7 @@ export class Diff {
         this.rows = []; this.split = [];
         this.note = t(d.note === "binary" ? "binaryChanged" : d.note === "unreadable" ? "fileUnreadable" : "noTextDiff");
       }
-      this.minimap.setRows(this.displayRows);
+      this.minimap.setRows(this.displayRows, { revealFirst: reason === "open" && !this.findPending });
     } catch (e) {
       if (this.loadToken !== token) return;
       this.note = `${t("diffUnreadable")}: ${e?.message ?? e}`;
@@ -359,7 +359,7 @@ export class Diff {
 
   reloadContext(cx) {
     const file = this.file;
-    if (file) cx.spawn(cx => this.openFile(file, cx));
+    if (file) cx.spawn(cx => this.openFile(file, cx, "context"));
     cx.notify();
   }
 

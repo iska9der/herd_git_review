@@ -1,12 +1,15 @@
-// Only simulate the layout rule that "herdr-app check" skips for deferred rows.
+import { mock } from "node:test";
+
 export let InputState, Input, TextareaState, Textarea, Popover, ScrollHandle, VirtualListScrollHandle, set_theme;
-export let image, svg, theme, appHome, exec, readTextFile, spaces, panes, focused;
+export let image, svg, theme, appHome, readTextFile, spaces, panes, focused;
+export const exec = mock.fn();
 const preferences = new Map();
 export const shared = key => preferences.get(key);
 export const setShared = (key, value) => preferences.set(key, value);
 export const settings = () => ({ zoom: 1 });
 export const window = () => ({ active: true });
 
+// Simulate the layout rule that "herdr-app check" skips for deferred rows.
 let renderingRows = false;
 export function div(id) {
   const element = new Proxy({}, {
