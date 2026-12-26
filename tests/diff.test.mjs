@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { exec, text, highlights, selectable, shared } from "./fixtures/herdr.mjs";
 
@@ -12,9 +16,34 @@ const hooks = registerHooks({
   }
 });
 const { Diff } = await import("../mods/git-review/parts/diff.js");
+const { childRepositories } = await import("../mods/git-review/lib/git.js");
 const { DiffMinimap } = await import("../mods/git-review/parts/minimap.js");
 const { unifiedRows, splitRows } = await import("../mods/git-review/lib/changes.js");
 hooks.deregister();
+
+test("Only direct Git roots appear, including ignored folders and .git files", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "git-review-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const run = (command, args, { cwd }) => {
+    const { status, stdout, stderr } = spawnSync(command, args, { cwd, encoding: "utf8" });
+    return { code: status, stdout, stderr };
+  };
+  const init = (...args) => {
+    const result = run("git", ["init", "-q", ...args], { cwd: dir });
+    assert.equal(result.code, 0, result.stderr);
+  };
+  init();
+  const root = run("git", ["rev-parse", "--show-toplevel"], { cwd: dir }).stdout.trim();
+  t.after(() => { exec.mock.resetCalls(); exec.mock.restore(); });
+  exec.mock.mockImplementation(run);
+  init("ordinary/deeper");
+  await mkdir(join(dir, "invalid/.git"), { recursive: true });
+  assert.deepEqual(await childRepositories(root), []);
+  await writeFile(join(dir, ".gitignore"), "src/\n");
+  init("src");
+  init("--separate-git-dir=.git/catalog-data", "my catalog");
+  assert.deepEqual(await childRepositories(root), [root + "/my catalog", root + "/src"]);
+});
 
 function scrollFixture(view, height = 100, offset = 0) {
   const jumps = [];
@@ -29,6 +58,51 @@ function scrollFixture(view, height = 100, offset = 0) {
   const diff = Object.assign(new Diff(), { view, scroll, minimap, full: true, hasHead: true });
   return { diff, scroll, cx, jumps };
 }
+
+test("Switching repositories keeps History open, isolates drafts and ignores late Git results", async t => {
+  const { diff, cx } = scrollFixture("split");
+  const input = text => ({ value: () => text, set_value: value => { text = value; } });
+  Object.assign(diff, {
+    root: "/project", reviewRoot: "/project", branch: "main", tab: "history",
+    selectedBranch: { ref: "refs/heads/old" }, file: { path: "README.md" }, commit: { hash: "old" },
+    drafts: new Map(), summary: input("root draft"), body: input("details"), excluded: new Set(["README.md"])
+  });
+  const tasks = [];
+  cx.spawn = fn => tasks.push(fn(cx));
+  const pending = Promise.withResolvers();
+  t.after(() => { exec.mock.resetCalls(); exec.mock.restore(); });
+  exec.mock.mockImplementation(async (_command, args, { cwd }) => {
+    if (args[0] === "rev-parse") return { code: 0, stdout: cwd + "/.git\n" + cwd };
+    if (args[0] === "branch") return { code: 0, stdout: cwd === "/project" ? "main" : "dev" };
+    if (cwd === "/project" && args.includes("refs/heads/old")) return pending.promise;
+    return { code: 0, stdout: "" };
+  });
+  const old = diff.reload(cx);
+  diff.setRepository("/project/src", cx);
+  await Promise.all(tasks);
+  pending.resolve({ code: 0, stdout: "old" });
+  await old;
+  assert.equal(diff.tab, "history");
+  assert.equal(diff.branch, "dev");
+  assert.equal(diff.selectedBranch, null);
+  assert.equal(diff.commit, null);
+  assert.equal(diff.file, null);
+  assert.deepEqual(diff.commits, []);
+  assert.equal(diff.summary.value(), "");
+  assert.equal(diff.body.value(), "");
+  assert.equal(diff.excluded.size, 0);
+  assert.ok(exec.mock.calls.some(({ arguments: [, args, options] }) =>
+    args[0] === "log" && args.includes("HEAD") && options.cwd === "/project/src"));
+  diff.busy = true;
+  diff.setRepository("/project", cx);
+  assert.equal(diff.root, "/project/src");
+  diff.busy = false;
+  diff.setRepository("/project", cx);
+  await Promise.all(tasks);
+  assert.equal(diff.summary.value(), "root draft");
+  assert.equal(diff.body.value(), "details");
+  assert.deepEqual([...diff.excluded], ["README.md"]);
+});
 
 for (const view of ["split", "unified"]) {
   test(`Opening a file in ${view} reveals the first offscreen edit only once`, async t => {

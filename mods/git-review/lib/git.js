@@ -25,6 +25,34 @@ export async function repoOf(folder, on) {
   return { main, top, name: main.split("/").pop(), linked: main !== top };
 }
 
+// List just one level on the same machine as Git, including ignored folders
+// and worktrees with a .git file. Keep paths out of the shell source.
+export async function childRepositories(root, on) {
+  const windows = /^(?:[a-z]:\/|\/\/)/i.test(root);
+  const result = windows
+    ? await exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `
+        [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+        Get-ChildItem -LiteralPath . -Directory -Force | Where-Object {
+          $_.Name -ne '.git' -and (Test-Path -LiteralPath (Join-Path $_.FullName '.git'))
+        } | ForEach-Object { [Console]::Write($_.Name + [char]0) }
+      `], { cwd: root, on })
+    : await exec("sh", ["-c", `
+        for dir in * .[!.]* ..?*; do
+          [ "$dir" != .git ] && [ -e "$dir/.git" ] || continue
+          printf '%s\\0' "$dir"
+        done
+      `], { cwd: root, on });
+  if (result.code !== 0) throw new Error(result.stderr);
+  const names = result.stdout.split("\0").filter(Boolean);
+  const children = await Promise.all(names.map(async name => {
+    const path = root.replace(/\/$/, "") + "/" + name;
+    // Git can walk up to the parent if the marker is invalid or disappears.
+    const repo = await repoOf(path, on).catch(() => null);
+    return repo?.top === path ? path : null;
+  }));
+  return children.filter(Boolean).sort();
+}
+
 // The shown space, the focused folder there and its branch.
 export function here() {
   const space = spaces().find((s) => s.active), f = focused();

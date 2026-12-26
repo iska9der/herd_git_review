@@ -2,7 +2,7 @@ import { div, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Popover, Scrollbar, ScrollHandle, TextView, VirtualListScrollHandle, v_virtual_list, set_theme } from "gpui-base";
 import { theme, settings, shared, setShared, appHome, window } from "herdr";
 import { t } from "../lib/i18n.js";
-import { git, here } from "../lib/git.js";
+import { childRepositories, git, here, repoOf } from "../lib/git.js";
 import { readChanges, readBranchChanges, fileDiff, commitFileDiff, unifiedRows, splitRows, commit, discard, ahead, push, listBranches, history, commitFiles, isImage, imageVersions, imageSize, fit } from "../lib/changes.js";
 import { icon } from "../lib/ui.js";
 import { caretColumn, codePosition, FileSearch } from "../lib/find.js";
@@ -68,6 +68,9 @@ export class Diff {
     const { cwd, on } = p.root ? { cwd: p.root, on: p.on } : here();
     this.on = on;
     this.tab = p.tab === "history" ? "history" : "changes";
+    this.repositories = [];
+    this.repoMenuOpen = false;
+    this.drafts = new Map();
     this.selectedBranch = null;
     this.branchMenuOpen = false;
     this.sortMenuOpen = false;
@@ -95,16 +98,41 @@ export class Diff {
         if (!top.ok) { this.error = t("notGit"); cx.notify(); return; }
         this.root = top.out;
       }
-      this.branch = (await git(this.root, ["branch", "--show-current"], on)).out || "HEAD";
-      await this.reload(cx);
+      this.reviewRoot = this.root;
+      await this.reload(cx, true);
     });
+  }
+
+  scanRepositories(cx) {
+    const request = this.scanRequest = {};
+    cx.spawn(async cx => {
+      try {
+        const children = await childRepositories(this.reviewRoot, this.on);
+        if (this.scanRequest !== request) return;
+        this.repositories = [this.reviewRoot, ...children];
+        cx.notify();
+      } catch {
+        // An unavailable directory listing must not block the review.
+      }
+    });
+  }
+
+  async checkRepository() {
+    // A removed child .git must never redirect commands to the parent.
+    const root = this.root;
+    if ((await repoOf(root, this.on))?.top !== root) throw new Error(t("notGit"));
   }
 
   async reload(cx, refresh = false) {
     if (!this.root) return;
+    if (refresh) this.scanRepositories(cx);
     const request = this.reloadRequest = {};
     try {
-      if (refresh) {
+      if (this.root !== this.reviewRoot) {
+        await this.checkRepository();
+        if (this.reloadRequest !== request) return;
+      }
+      if (refresh || !this.branch) {
         const branch = await git(this.root, ["branch", "--show-current"], this.on);
         if (this.reloadRequest !== request) return;
         if (!branch.ok) throw new Error(branch.err);
@@ -205,12 +233,35 @@ export class Diff {
 
   setTab(tab, cx, branch = this.selectedBranch) {
     if (this.tab === tab && this.selectedBranch?.ref === branch?.ref) return;
-    this.sortMenuOpen = false;
+    this.tab = tab;
     this.selectedBranch = branch;
+    this.resetReview(cx);
+  }
+
+  setRepository(root, cx) {
+    this.repoMenuOpen = false;
+    if (this.busy || root === this.root) { cx.notify(); return; }
+    this.drafts.set(this.root, {
+      summary: this.summary.value(), body: this.body.value(), excluded: this.excluded
+    });
+    const draft = this.drafts.get(root);
+    this.summary.set_value(draft?.summary ?? "");
+    this.body.set_value(draft?.body ?? "");
+    this.excluded = draft?.excluded ?? new Set();
+    this.root = root;
+    this.branch = null;
+    this.selectedBranch = null;
+    this.branchMenuOpen = false;
+    this.branchRequest = null;
+    this.resetReview(cx);
+  }
+
+  resetReview(cx) {
+    this.sortMenuOpen = false;
     this.changesRoot = null; this.comparison = null; this.files = []; this.ahead = null; this.confirm = null;
-    this.reloadRequest = null; this.commits = []; this.loadingFiles = false;
+    this.reloadRequest = null; this.commitRequest = null; this.commits = []; this.loadingFiles = false;
     if (this.root) this.error = null;
-    this.tab = tab; this.commit = null; this.commitFiles = []; this.showFile(null);
+    this.commit = null; this.commitFiles = []; this.showFile(null);
     cx.spawn(async (cx) => { await this.reload(cx); });
     cx.notify();
   }
@@ -425,12 +476,15 @@ export class Diff {
     return this.tab === "changes" && !this.selectedBranch && Boolean(this.changesRoot);
   }
 
-  // Only the terminal's own working tree offers commit, discard and push.
+  // Keep the selected repository fixed until the write finishes.
   act(cx, work, failKey) {
     if (this.busy || !this.canEditChanges) return;
     this.busy = true; this.error = null;
     cx.spawn(async (cx) => {
-      try { await work(); }
+      try {
+        if (this.root !== this.reviewRoot) await this.checkRepository();
+        await work();
+      }
       catch (e) { this.error = t(failKey, { error: String(e?.message ?? e) }); }
       finally { this.busy = false; await this.reload(cx); }
     });
@@ -766,6 +820,30 @@ export class Diff {
     cx.notify();
   }
 
+  repositoryPicker(th) {
+    const name = path => path.split("/").pop() || path;
+    const trigger = h_flex().id("browse-repository").h(28).max_w(180).px(6).gap(6).items_center().rounded(5)
+      .tooltip(t("browseRepository", { path: this.root }))
+      .when(!this.busy, el => el.cursor_pointer().hover(s => s.bg(th.hover)))
+      .when(this.busy, el => el.opacity(0.5))
+      .child(div().min_w(0).truncate().font_semibold().child(name(this.root)))
+      .child(icon("chevron-down", 12).text_color(th.muted));
+    const row = root => {
+      const active = root === this.root;
+      return h_flex().id("repo-" + root).h(28).flex_none().px(7).gap(6).items_center().rounded(4)
+        .cursor_pointer().when(active, el => el.bg(th.selected)).hover(s => s.bg(th.hover)).tooltip(root)
+        .on_click((_e, cx) => this.setRepository(root, cx))
+        .child(div().flex_1().min_w(0).truncate().child(name(root)))
+        .when(root === this.reviewRoot, el => el.child(div().text_size(11).text_color(th.dim).child(t("repositoryRoot"))))
+        .when(active, el => el.child(icon("check", 13).text_color(th.accent)));
+    };
+    return Popover.new("repositories").open(this.repoMenuOpen)
+      .on_open_change((open, cx) => { this.repoMenuOpen = open && !this.busy; cx.notify(); }).trigger(trigger)
+      .when(this.repoMenuOpen, el => el.content(v_flex().id("repo-options").w(240).max_h(300).p(4)
+        .overflow_y_scrollbar().rounded(6).border_1().border_color(th.border).bg(th.popover).shadow_sm()
+        .children(this.repositories.map(row))));
+  }
+
   branchPicker(th) {
     if (!this.branch) return icon("git-branch", 14).text_color(th.muted);
     const selected = this.selectedBranch;
@@ -811,6 +889,7 @@ export class Diff {
         cx.stop_propagation();
       })
       .child(h_flex().h(46).flex_none().px(14).gap(10).items_center().border_b(1).border_color(th.border)
+        .when(this.repositories.length > 1 || this.root !== this.reviewRoot, el => el.child(this.repositoryPicker(th)))
         .child(this.branchPicker(th))
         .child(h_flex().ml(8).p(3).gap(2).rounded(7).bg(th.raised)
           .child(seg("tab-changes", t("changes"), this.tab === "changes", (_e, cx) => this.setTab("changes", cx), "git-compare"))
