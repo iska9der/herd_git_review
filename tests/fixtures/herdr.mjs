@@ -1,7 +1,10 @@
 import { mock } from "node:test";
 
 export let InputState, Input, TextareaState, Textarea, Popover, ScrollHandle, VirtualListScrollHandle, set_theme;
-export let image, svg, theme, appHome, readTextFile, spaces, panes, focused;
+export let image, svg, theme, appHome, readTextFile, spaces, panes;
+export class View {}
+export let checking, nextCommand, props, closeOverlay, notify, run;
+export const focused = mock.fn();
 export const exec = mock.fn();
 const preferences = new Map();
 export const shared = key => preferences.get(key);

@@ -15,6 +15,7 @@ To check the mod from the root of this package, run `herdr-app check mods/git-re
 ## Reviewing changes
 
 - Press **Ctrl+Shift+G** in the terminal to resume the same review, including the selected file, commit and scroll position. The **Changes** button in the main-explorer layout opens the same tab. Each working tree has its own review in the current space. Close the tab to end that review.
+- Returning to the Git Review tab refreshes the file list and the open diff. If the file is still listed, Git Review keeps your scroll position and caret. If it has dropped out of **Changes**, the first remaining file opens.
 - If the terminal's repository contains other repositories directly inside it, use the dropdown beside the branch picker to switch between the root and those repositories. Git Review keeps **Changes** or **History** open and starts on the selected repository's current branch. Each repository keeps its own commit draft and file checkboxes while the tab is open.
 - **Changes** lists files with uncommitted changes. Click a file to read its diff. Use the checkboxes to choose which files to commit, enter a summary, and click **Commit**. You can also discard a file's changes or push outgoing commits to the configured remote.
 - Use the sort menu above the file list in **Changes** or **History**. **Path** (default) lists files in each directory before its subdirectories. **Name** compares filenames across directories. **Status** groups files by Git status code. **Changes** puts the largest total of added and deleted lines first. Git Review remembers the same choice for both tabs. Sorting keeps the open file and commit checkboxes unchanged.
@@ -26,7 +27,7 @@ To check the mod from the root of this package, run `herdr-app check mods/git-re
 - **Unified** searches both versions. In **Split**, click a column to search only that version. A muted border marks the active column. The right column starts active unless the file was deleted. Click anywhere in the code to change the starting position without clearing the query.
 - In **Changes** and **History**, opening a file scrolls to the first addition or deletion if it is outside the visible area.
 - The minimap marks additions and deletions in the displayed diff. Click it to jump to the nearest change, or hold the left mouse button and drag to scroll. **Changes only** maps the displayed hunks. **Full file** maps their positions across the whole file.
-- Click the code in **Unified** or **Split** to place a blinking caret at the starting point for search. Selecting text or clicking outside the code hides the caret. The diff stays read-only.
+- Click the code in **Unified** or **Split** to place a blinking caret at the starting point for search. Selecting text or clicking elsewhere in the review hides the caret. The diff stays read-only.
 - Drag to select code and press **Ctrl+C** (**Cmd+C** on macOS) to copy it. In **Split**, selection stays in the column where you started, even if you drag across the divider. Copying skips gaps and hunk headers.
 
 ## Differences from the original 2code panel

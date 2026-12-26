@@ -5,7 +5,7 @@ import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { exec, text, highlights, selectable, shared } from "./fixtures/herdr.mjs";
+import { exec, focused, text, highlights, selectable, shared } from "./fixtures/herdr.mjs";
 
 const hooks = registerHooks({
   resolve(name, context, next) {
@@ -16,6 +16,7 @@ const hooks = registerHooks({
   }
 });
 const { Diff } = await import("../mods/git-review/parts/diff.js");
+const { default: GitReview } = await import("../mods/git-review/main.js");
 const { childRepositories } = await import("../mods/git-review/lib/git.js");
 const { DiffMinimap } = await import("../mods/git-review/parts/minimap.js");
 const { unifiedRows, splitRows } = await import("../mods/git-review/lib/changes.js");
@@ -58,6 +59,35 @@ function scrollFixture(view, height = 100, offset = 0) {
   const diff = Object.assign(new Diff(), { view, scroll, minimap, full: true, hasHead: true });
   return { diff, scroll, cx, jumps };
 }
+
+test("Only returning to this review refreshes it, once, after any write finishes", t => {
+  let pane = "review";
+  focused.mock.mockImplementation(() => ({ pane }));
+  t.after(() => { focused.mock.resetCalls(); focused.mock.restore(); });
+  const calls = [];
+  const panel = { reload: (_cx, refresh) => calls.push(refresh) };
+  const review = Object.assign(new GitReview(), { pane, panel });
+  const cx = { spawn: fn => fn(cx) };
+  const tick = () => review.checkFocus(cx);
+  tick();
+  pane = "terminal";
+  tick();
+  pane = "another-review";
+  tick();
+  pane = "review";
+  panel.busy = true;
+  tick();
+  assert.deepEqual(calls, []);
+  panel.busy = false;
+  tick();
+  tick();
+  assert.deepEqual(calls, [true]);
+  pane = "terminal";
+  tick();
+  pane = "review";
+  tick();
+  assert.deepEqual(calls, [true, true]);
+});
 
 test("Switching repositories keeps History open, isolates drafts and ignores late Git results", async t => {
   const { diff, cx } = scrollFixture("split");
@@ -105,6 +135,45 @@ test("Switching repositories keeps History open, isolates drafts and ignores lat
 });
 
 for (const view of ["split", "unified"]) {
+  test(`Refreshing ${view} updates the list and diff in place and keeps the caret on its context line`, async t => {
+    const { diff, cx, jumps } = scrollFixture(view, 100, 240);
+    Object.assign(diff, {
+      root: "/repo", reviewRoot: "/repo", tab: "changes", fileSort: "path", excluded: new Set(),
+      offsetX: 16, splitColumnWidth: 100, activeSide: "right"
+    });
+    cx.spawn = fn => fn(cx);
+    let status = " M sample.txt\0";
+    let patch = "@@ -1,20 +1,20 @@\n-old\n+new\n" + " unchanged context line\n".repeat(19);
+    t.after(() => { exec.mock.resetCalls(); exec.mock.restore(); });
+    exec.mock.mockImplementation(async (_command, args) => {
+      if (args.includes("status")) return { code: 0, stdout: status };
+      if (args.includes("--no-color")) return { code: 0, stdout: patch };
+      return { code: 0, stdout: "" };
+    });
+    await diff.reload(cx, true);
+    jumps.length = 0;
+    diff.showCaret = true;
+    diff.findOrigin = { old: 14, new: 14, column: 3 };
+    diff.offsetX = 16;
+    const originalRows = diff.rows;
+    status = " M another.txt\0 M sample.txt\0";
+    await diff.reload(cx, true);
+    assert.deepEqual(diff.files.map(f => f.path), ["another.txt", "sample.txt"]);
+    assert.equal(diff.rows, originalRows);
+    patch = patch.replace("+new", "+edited\n+extra");
+    await diff.reload(cx, true);
+    assert.equal(diff.file.path, "sample.txt");
+    assert.equal(diff.rows[2].text, "edited");
+    assert.equal(diff.showCaret, true);
+    assert.deepEqual(diff.findOrigin, { old: 14, new: 15, column: 3 });
+    assert.equal(diff.offsetX, 16);
+    assert.deepEqual(jumps, []);
+    status = " M another.txt\0";
+    await diff.reload(cx, true);
+    assert.equal(diff.file.path, "another.txt");
+    assert.equal(diff.findOrigin, null);
+  });
+
   test(`Opening a file in ${view} reveals the first offscreen edit only once`, async t => {
     const { diff, cx, jumps } = scrollFixture(view);
     if (view === "unified") diff.commit = { hash: "abc" };

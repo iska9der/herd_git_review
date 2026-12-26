@@ -26,6 +26,13 @@ function literal(text) {
   return text.replace(/[^\p{L}\p{N}]/gu, ch => "&#" + ch.codePointAt(0) + ";");
 }
 
+function sameRows(rows, previous) {
+  return rows.length === previous.length && rows.every((row, i) => {
+    const old = previous[i];
+    return row.kind === old.kind && row.old === old.old && row.new === old.new && row.text === old.text;
+  });
+}
+
 function codeText(row, side, range, color) {
   const id = "diff-code-" + side + "-" + row.idx;
   // Keep empty lines selectable without adding a column to the file text.
@@ -210,25 +217,41 @@ export class Diff {
       const d = tip ? await commitFileDiff(root, this.on, tip, f, this.fullFile, base) : await fileDiff(root, this.on, f, this.hasHead, this.fullFile);
       if (this.loadToken !== token) return;
       this.file = f; this.images = images; this.note = null;
-      this.clearSelection();
-      if (d.lines) {
-        this.rows = unifiedRows(d.lines).map((r, idx) => ({ ...r, idx }));
-        this.split = splitRows(this.rows);
-        this.contentWidth = this.rows.reduce((width, row) => Math.max(width, row.text.length * 8 + 8), 0);
-        this.offsetX = Math.min(this.offsetX, this.maxOffset());
-      } else {
-        this.rows = []; this.split = [];
-        this.note = t(d.note === "binary" ? "binaryChanged" : d.note === "unreadable" ? "fileUnreadable" : "noTextDiff");
-      }
-      this.minimap.setRows(this.displayRows, { revealFirst: reason === "open" && !this.findPending });
+      this.setDiff(d, reason);
     } catch (e) {
       if (this.loadToken !== token) return;
       this.note = `${t("diffUnreadable")}: ${e?.message ?? e}`;
+      this.search = null;
     }
     this.loadToken = null;
-    this.search = null;
     if (this.findPending) this.find(cx, this.findPending);
     cx.notify();
+  }
+
+  setDiff(d, reason) {
+    const rows = d.lines && unifiedRows(d.lines);
+    // Search hits and Split selections reference the displayed rows.
+    if (reason === "refresh" && rows && sameRows(rows, this.rows)) return;
+    this.search = null;
+    this.clearSelection();
+    if (rows) {
+      this.rows = rows.map((r, idx) => ({ ...r, idx }));
+      this.split = splitRows(this.rows);
+      this.contentWidth = this.rows.reduce((width, row) => Math.max(width, row.text.length * 8 + 8), 0);
+      this.offsetX = Math.min(this.offsetX, this.maxOffset());
+      const origin = this.findOrigin;
+      if (reason === "refresh" && origin?.old != null && origin.new != null) {
+        // An insertion above a context line can change its working-tree number.
+        const before = rows.find(r => r.old === origin.old);
+        const row = before?.new != null || (this.view === "split" && this.activeSide === "left")
+          ? before : rows.find(r => r.new === origin.new);
+        if (row) this.findOrigin = { old: row.old, new: row.new, column: origin.column };
+      }
+    } else {
+      this.rows = []; this.split = [];
+      this.note = t(d.note === "binary" ? "binaryChanged" : d.note === "unreadable" ? "fileUnreadable" : "noTextDiff");
+    }
+    this.minimap.setRows(this.displayRows, { revealFirst: reason === "open" && !this.findPending });
   }
 
   setTab(tab, cx, branch = this.selectedBranch) {
@@ -293,6 +316,13 @@ export class Diff {
   clearSelection() {
     this.selection = null;
     this.dragStart = null;
+  }
+
+  dismissCaret(cx) {
+    if (!this.showCaret && !this.selection) return;
+    this.clearSelection();
+    this.showCaret = false;
+    cx.notify();
   }
 
   copySelection(cx) {
@@ -627,9 +657,7 @@ export class Diff {
           .child(this.images[k] ? image(this.images[k].rel).w(this.images[k].w).h(this.images[k].h).flex_none() : div().h(60).text_color(th.dim).child("—"))))))
       .when(Boolean(this.note) && !this.images, (el) => el.child(div().p(16).text_color(th.dim).child(this.note)))
       .when(!this.note, (el) => el.child(div().id("diff-code-area").flex_1().min_h(0).relative().font_family(font).text_size(12)
-        .on_mouse_down_out((_e, cx) => {
-          if (this.showCaret || this.selection) { this.clearSelection(); this.showCaret = false; cx.notify(); }
-        })
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .child(h_flex().absolute().top(0).left(0).w_full().h(1).opacity(0).overflow_hidden()
           .child(div().id("diff-cell-width").flex_none().whitespace_nowrap().child(FONT_SAMPLE)
             .on_size_change(s => { this.cellWidth = s.width / settings().zoom / FONT_SAMPLE.length; })))
@@ -749,7 +777,8 @@ export class Diff {
     const picked = this.files.filter((f) => !this.excluded.has(f.path)).length;
     const all = picked === this.files.length ? true : picked === 0 ? false : "some";
     const ok = Boolean(this.summary.value().trim() && picked && !this.busy);
-    const field = (child) => div().w_full().px(10).rounded(6).border_1().border_color(th.input).bg(th.background).on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(child);
+    const field = (child) => div().w_full().px(10).rounded(6).border_1().border_color(th.input).bg(th.background)
+      .on_mouse_down("left", (_e, cx) => { this.dismissCaret(cx); cx.stop_propagation(); }).child(child);
     return v_flex().size_full()
       .child(h_flex().h(36).flex_none().px(10).gap(8).items_center().border_b(1).border_color(th.border)
         .when(editable && this.files.length > 0, (el) => el.child(checkbox("inc-all", all, th, (cx) => { this.excluded = this.excluded.size ? new Set() : new Set(this.files.map((f) => f.path)); cx.notify(); })))
@@ -879,6 +908,8 @@ export class Diff {
     const f = this.file;
     return v_flex().id("diff-dialog").size_full().bg(th.popover).text_color(th.foreground).text_size(13)
       .track_focus(this.handle)
+      // Only clicks within the review should dismiss the caret. The tab bar is outside it.
+      .on_mouse_down("left", (_e, cx) => this.dismissCaret(cx))
       .on_key_down((e, cx) => {
         if (["ctrl-c", "cmd-c", "ctrl-insert"].includes(e.keystroke)) {
           if (!this.copySelection(cx)) return;
