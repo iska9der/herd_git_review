@@ -56,7 +56,7 @@ function scrollFixture(view, height = 100, offset = 0) {
   };
   const cx = { notify() {}, timer: { every() {} } };
   const minimap = new DiffMinimap("test", scroll, 20, cx);
-  const diff = Object.assign(new Diff(), { view, scroll, minimap, full: true, hasHead: true });
+  const diff = Object.assign(new Diff(), { view, scroll, minimap, full: true });
   return { diff, scroll, cx, jumps };
 }
 
@@ -203,7 +203,7 @@ test("Switching repositories keeps History open, isolates drafts and ignores lat
   Object.assign(diff, {
     root: "/project", reviewRoot: "/project", branch: "main", tab: "history",
     selectedBranch: { ref: "refs/heads/old" }, file: { path: "README.md" }, commit: { hash: "old" },
-    drafts: new Map(), summary: input("root draft"), body: input("details"), excluded: new Set(["README.md"])
+    drafts: new Map(), summary: input("root draft"), body: input("details")
   });
   const tasks = [];
   cx.spawn = fn => tasks.push(fn(cx));
@@ -228,7 +228,7 @@ test("Switching repositories keeps History open, isolates drafts and ignores lat
   assert.deepEqual(diff.commits, []);
   assert.equal(diff.summary.value(), "");
   assert.equal(diff.body.value(), "");
-  assert.equal(diff.excluded.size, 0);
+  assert.equal(diff.body.value(), "");
   assert.ok(exec.mock.calls.some(({ arguments: [, args, options] }) =>
     args[0] === "log" && args.includes("HEAD") && options.cwd === "/project/src"));
   diff.busy = true;
@@ -239,14 +239,13 @@ test("Switching repositories keeps History open, isolates drafts and ignores lat
   await Promise.all(tasks);
   assert.equal(diff.summary.value(), "root draft");
   assert.equal(diff.body.value(), "details");
-  assert.deepEqual([...diff.excluded], ["README.md"]);
 });
 
 for (const view of ["split", "unified"]) {
   test(`Refreshing ${view} updates the list and diff in place and keeps the caret on its context line`, async t => {
     const { diff, cx, jumps } = scrollFixture(view, 100, 240);
     Object.assign(diff, {
-      root: "/repo", reviewRoot: "/repo", tab: "changes", fileSort: "path", excluded: new Set(),
+      root: "/repo", reviewRoot: "/repo", tab: "changes", fileSort: "path",
       offsetX: 16, splitColumnWidth: 100, activeSide: "right"
     });
     cx.spawn = fn => fn(cx);
@@ -300,6 +299,64 @@ for (const view of ["split", "unified"]) {
   });
 }
 
+test("A refresh keeps the unstaged side selected and follows a file into the index", async t => {
+  const { diff, cx } = scrollFixture("split");
+  Object.assign(diff, { root: "/repo", reviewRoot: "/repo", branch: "main", tab: "changes" });
+  let status = "MM both.txt\0";
+  t.after(() => { exec.mock.resetCalls(); exec.mock.restore(); });
+  exec.mock.mockImplementation(async (_command, args) => {
+    if (args.includes("status")) return { code: 0, stdout: status };
+    if (args.includes("--no-color")) {
+      const after = args.includes("--cached") ? "index" : "working";
+      return { code: 0, stdout: "@@ -1 +1 @@\n-old\n+" + after + "\n" };
+    }
+    return { code: 0, stdout: "" };
+  });
+  await diff.reload(cx);
+  assert.equal(diff.fileCount, 1);
+  assert.equal(diff.file.staged, true);
+  await diff.openFile(diff.files.find(f => !f.staged), cx);
+  await diff.reload(cx, true, () => true);
+  assert.equal(diff.file.staged, false);
+  assert.equal(diff.rows.at(-1).text, "working");
+  status = "M  both.txt\0";
+  await diff.reload(cx, true, () => false);
+  assert.equal(diff.file.staged, true);
+  assert.equal(diff.rows.at(-1).text, "index");
+});
+
+test("An empty index needs explicit confirmation and a branch review stays read-only", async t => {
+  const input = { value: () => "message", set_value() {} };
+  const diff = Object.assign(new Diff(), {
+    root: "/repo", reviewRoot: "/repo", changesRoot: "/repo", tab: "changes", stagedCount: 0,
+    summary: input, body: input, files: [{ path: "new", staged: false }], reload() {}
+  });
+  const tasks = [];
+  const cx = { notify() {}, spawn: fn => tasks.push(fn(cx)) };
+  const commands = [];
+  t.after(() => { exec.mock.resetCalls(); exec.mock.restore(); });
+  exec.mock.mockImplementation(async (_cmd, args) => {
+    commands.push(args[1]);
+    return { code: 0 };
+  });
+  diff.doCommit(cx);
+  diff.doCommit(cx);
+  assert.equal(diff.confirmAll, true);
+  assert.deepEqual(commands, []);
+  diff.doCommit(cx, true);
+  await Promise.all(tasks);
+  assert.deepEqual(commands, ["add", "commit"]);
+  diff.stagedCount = 1;
+  diff.doCommit(cx);
+  await Promise.all(tasks);
+  assert.deepEqual(commands, ["add", "commit", "commit"]);
+  diff.selectedBranch = { ref: "refs/heads/another" };
+  diff.changeStage(cx, true);
+  diff.changeStage(cx, false);
+  diff.doCommit(cx);
+  assert.equal(tasks.length, 2);
+});
+
 test("A visible first change stays in place even when later changes are offscreen", () => {
   const { diff, jumps } = scrollFixture("split", 100, 20);
   const rows = unifiedRows(["@@ -1 +1 @@", " a", " b", " c", " d", "+visible", " e", "-later"]);
@@ -334,21 +391,20 @@ test("Diff rows expand tabs to four-column stops without changing spaces or long
   assert.equal(split[2].right.text, "abcd    xy  z");
 });
 
-test("Changing file order keeps the selected file, commit and checkboxes", () => {
-  const file = { path: "z.js" }, other = { path: "src/a.js" };
+test("Changing file order keeps the selected side of a partially staged file and the commit", () => {
+  const file = { path: "z.js", staged: false }, staged = { path: file.path, staged: true }, other = { path: "src/a.js" };
   const commit = { hash: "abc" };
   const diff = Object.assign(new Diff(), {
     file, commit, fileSort: "path", sortMenuOpen: true,
-    files: [file, other], commitFiles: [file, other], excluded: new Set([other.path])
+    files: [staged, file, other], commitFiles: [file, other]
   });
   diff.setFileSort("name", { notify() {} });
   assert.equal(shared("git-review.fileSort"), "name");
   assert.equal(diff.sortMenuOpen, false);
-  assert.deepEqual(diff.files, [other, file]);
+  assert.deepEqual(diff.files, [other, staged, file]);
   assert.deepEqual(diff.commitFiles, [other, file]);
   assert.equal(diff.file, file);
   assert.equal(diff.commit, commit);
-  assert.deepEqual([...diff.excluded], [other.path]);
 });
 
 for (const view of ["split", "unified"]) {

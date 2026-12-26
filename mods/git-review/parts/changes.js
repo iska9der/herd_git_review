@@ -1,7 +1,8 @@
-import { div, svg } from "gpui-kit";
-import { ICON } from "../lib/ui.js";
+import { div } from "gpui-kit";
+import { icon } from "../lib/ui.js";
+import { t } from "../lib/i18n.js";
 
-export const badgeColor = (status, th) => (status === "A" ? th.ansi2 : status === "M" || status === "R" ? th.ansi4 : th.ansi1);
+export const badgeColor = (status, th) => (status === "A" || status === "U" ? th.ansi2 : status === "D" || status === "!" ? th.ansi1 : th.ansi4);
 
 export function badge(status, th) {
   const color = badgeColor(status, th);
@@ -9,12 +10,11 @@ export function badge(status, th) {
     .text_size(10).font_semibold().text_color(color).child(status);
 }
 
-export function checkbox(id, state, th, onClick) {
-  // state: true, false or "some"
-  return div().id(id).size(14).flex_none().flex().items_center().justify_center().rounded(3).cursor_pointer()
-    .border_1().border_color(state ? th.solid : th.input).bg(state ? th.solid : th.background).text_color(th.solid_foreground)
+export function stageButton(id, staged, all, th, onClick) {
+  const label = staged ? (all ? "unstageAll" : "unstage") : (all ? "stageAll" : "stage");
+  return div().id(id).size(22).flex_none().flex().items_center().justify_center().rounded(4).cursor_pointer()
+    .text_color(th.muted).hover(s => s.bg(th.selected).text_color(th.foreground)).tooltip(t(label))
     .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); })
-    .when(state === true, (el) => el.child(svg(`${ICON}/check.svg`).size(11)))
-    .when(state === "some", (el) => el.child(div().w(7).h(2).rounded(1).bg(th.solid_foreground)));
+    .child(icon(staged ? "minus" : "plus", 16));
 }
 

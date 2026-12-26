@@ -3,12 +3,12 @@ import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Popover, Sc
 import { theme, settings, shared, setShared, appHome, window } from "herdr";
 import { t } from "../lib/i18n.js";
 import { childRepositories, git, here, repoOf } from "../lib/git.js";
-import { readChanges, readBranchChanges, fileDiff, commitFileDiff, unifiedRows, splitRows, commit, discard, ahead, push, listBranches, history, commitFiles, isImage, imageVersions, imageSize, fit } from "../lib/changes.js";
+import { readChanges, readBranchChanges, fileDiff, commitFileDiff, unifiedRows, splitRows, stage, unstage, commit, discard, ahead, push, listBranches, history, commitFiles, isImage, imageVersions, imageSize, fit } from "../lib/changes.js";
 import { icon } from "../lib/ui.js";
 import { caretColumn, codePosition, FileSearch } from "../lib/find.js";
 import { sortFiles } from "../lib/file-sort.js";
 import { SplitSelection } from "../lib/split-selection.js";
-import { badge, checkbox } from "./changes.js";
+import { badge, stageButton } from "./changes.js";
 import { DiffMinimap } from "./minimap.js";
 
 const ROW = 20;
@@ -33,9 +33,11 @@ function sameRows(rows, previous) {
   });
 }
 
+const sameFile = (a, b) => a?.path === b?.path && a?.staged === b?.staged;
+
 function needsDiff(file, selected, pathChanged) {
   // An edit can replace text without changing either line count.
-  return pathChanged(file.path) || (file.from && pathChanged(file.from)) ||
+  return file.staged !== selected.staged || pathChanged(file.path) || (file.from && pathChanged(file.from)) ||
     file.status !== selected.status || file.from !== selected.from || file.fresh !== selected.fresh ||
     file.add !== selected.add || file.del !== selected.del || file.binary !== selected.binary;
 }
@@ -92,11 +94,12 @@ export class Diff {
     this.fileSort = FILE_SORT_KEYS.includes(savedSort) ? savedSort : "path";
     this.view = (shared("git-review.view") ?? localStorage.getItem("view")) === "split" ? "split" : "unified";
     this.full = (shared("git-review.context") ?? localStorage.getItem("context")) === "full";
-    this.files = []; this.excluded = new Set(); this.commits = []; this.commit = null; this.commitFiles = [];
+    this.files = []; this.commits = []; this.commit = null; this.commitFiles = [];
+    this.collapsed = new Set();
     this.file = null; this.rows = []; this.split = []; this.note = null; this.images = null;
     this.ahead = { count: 0, upstream: null };
     this.summary = InputState.new({ placeholder: t("summaryPlaceholder") });
-    this.summary.on("change", (_e, cx) => cx.notify());
+    this.summary.on("change", (_e, cx) => { this.confirmAll = false; cx.notify(); });
     this.summary.on("submit", (_e, cx) => this.doCommit(cx));
     this.body = TextareaState.new({ placeholder: t("descriptionPlaceholder"), rows: 3 });
     this.findOpen = false;
@@ -168,16 +171,17 @@ export class Diff {
           branch ? null : ahead(this.root, this.on)
         ]);
         if (this.reloadRequest !== request) return;
-        const { hasHead, comparison } = changes;
+        const { comparison, stagedCount, changeCount, conflicts, fileCount } = changes;
         const files = sortFiles(changes.files, this.fileSort);
         const previousRoot = this.changesRoot;
         this.changesRoot = changes.root ?? this.root;
-        this.comparison = comparison; this.files = files; this.hasHead = hasHead; this.ahead = outgoing;
-        if (!branch) {
-          for (const path of this.excluded) if (!files.some(f => f.path === path)) this.excluded.delete(path);
-        }
-        const selected = this.file && files.find(f => f.path === this.file.path);
-        if (!selected) await this.openFile(files[0] ?? null, cx);
+        this.comparison = comparison; this.files = files; this.ahead = outgoing;
+        this.fileCount = fileCount ?? files.length;
+        this.stagedCount = stagedCount; this.changeCount = changeCount; this.conflicts = conflicts;
+        this.confirm = null; this.confirmAll = false;
+        // Keep the exact side when both exist. Follow the path if it moved between groups.
+        const selected = this.file && (files.find(f => sameFile(f, this.file)) ?? files.find(f => f.path === this.file.path));
+        if (!selected) await this.openFile(files.find(f => f.staged) ?? files[0] ?? null, cx);
         else if (refresh) {
           if (!pathChanged || previousRoot !== this.changesRoot || needsDiff(this.file, selected, pathChanged)) {
             await this.openFile(selected, cx, "refresh");
@@ -198,7 +202,7 @@ export class Diff {
   showFile(f) {
     this.resetFind();
     this.clearSelection();
-    if (f?.path !== this.file?.path) {
+    if (!sameFile(f, this.file)) {
       this.activeSide = f?.status === "D" ? "left" : "right";
       this.findOrigin = null;
     }
@@ -226,7 +230,7 @@ export class Diff {
         for (const k of ["before", "after"]) if (images[k]) images[k] = { rel: images[k], ...fit(await imageSize(images[k]), 360, 220) };
         if (this.loadToken !== token) return;
       }
-      const d = tip ? await commitFileDiff(root, this.on, tip, f, this.fullFile, base) : await fileDiff(root, this.on, f, this.hasHead, this.fullFile);
+      const d = tip ? await commitFileDiff(root, this.on, tip, f, this.fullFile, base) : await fileDiff(root, this.on, f, this.fullFile);
       if (this.loadToken !== token) return;
       this.file = f; this.images = images; this.note = null;
       this.setDiff(d, reason);
@@ -277,12 +281,11 @@ export class Diff {
     this.repoMenuOpen = false;
     if (this.busy || root === this.root) { cx.notify(); return; }
     this.drafts.set(this.root, {
-      summary: this.summary.value(), body: this.body.value(), excluded: this.excluded
+      summary: this.summary.value(), body: this.body.value()
     });
     const draft = this.drafts.get(root);
     this.summary.set_value(draft?.summary ?? "");
     this.body.set_value(draft?.body ?? "");
-    this.excluded = draft?.excluded ?? new Set();
     this.root = root;
     this.branch = null;
     this.selectedBranch = null;
@@ -293,6 +296,7 @@ export class Diff {
 
   resetReview(cx) {
     this.sortMenuOpen = false;
+    this.confirmAll = false; this.actionError = null; this.hoverRow = null;
     this.changesRoot = null; this.comparison = null; this.files = []; this.ahead = null; this.confirm = null;
     this.reloadRequest = null; this.commitRequest = null; this.commits = []; this.loadingFiles = false;
     if (this.root) this.error = null;
@@ -519,42 +523,55 @@ export class Diff {
   }
 
   // Keep the selected repository fixed until the write finishes.
-  act(cx, work, failKey) {
+  act(cx, work, action) {
     if (this.busy || !this.canEditChanges) return;
-    this.busy = true; this.error = null;
+    this.busy = action; this.actionError = null; this.confirmAll = false; this.confirm = null;
     cx.spawn(async (cx) => {
       try {
         if (this.root !== this.reviewRoot) await this.checkRepository();
         await work();
       }
-      catch (e) { this.error = t(failKey, { error: String(e?.message ?? e) }); }
-      finally { this.busy = false; await this.reload(cx); }
+      catch (e) { this.actionError = t(action + "Failed", { error: String(e?.message ?? e) }); }
+      finally {
+        await this.reload(cx, true, () => true);
+        this.busy = false;
+        cx.notify();
+      }
     });
     cx.notify();
   }
 
-  doCommit(cx) {
-    const summary = this.summary.value().trim(), picked = this.files.filter((f) => !this.excluded.has(f.path));
-    if (!summary || !picked.length) return;
-    const body = this.body.value().trim(), all = picked.length === this.files.length;
+  changeStage(cx, staged, file = null) {
+    if (!file && this.conflicts) return;
+    const change = staged ? unstage : stage;
+    this.act(cx, () => change(this.root, this.on, file), staged ? "unstage" : "stage");
+  }
+
+  doCommit(cx, includeAll = false) {
+    const summary = this.summary.value().trim(), body = this.body.value().trim();
+    if (!this.canEditChanges || this.busy || !summary || !this.files.length || this.conflicts) return;
+    if (includeAll && (!this.confirmAll || this.stagedCount)) return;
+    if (!this.stagedCount && !includeAll) {
+      this.confirmAll = true;
+      cx.notify();
+      return;
+    }
     this.act(cx, async () => {
-      await commit(this.root, this.on, picked.flatMap((f) => (f.from ? [f.from, f.path] : [f.path])), all, summary, body);
-      this.summary.set_value(""); this.body.set_value(""); this.excluded = new Set();
-      if (this.canEditChanges) this.showFile(null);
-    }, "commitFailed");
+      if (includeAll) await stage(this.root, this.on);
+      await commit(this.root, this.on, summary, body);
+      this.summary.set_value(""); this.body.set_value("");
+    }, "commit");
   }
 
   doDiscard(f, cx) {
-    if (!this.canEditChanges) return;
-    if (this.confirm !== f.path) { this.confirm = f.path; cx.notify(); return; }
-    this.confirm = null;
-    const hasHead = this.hasHead;
-    this.act(cx, async () => { await discard(this.root, this.on, f, hasHead); if (this.canEditChanges && this.file?.path === f.path) this.showFile(null); }, "discardFailed");
+    if (!this.canEditChanges || f.staged || f.conflict) return;
+    if (this.confirm !== f) { this.confirm = f; cx.notify(); return; }
+    this.act(cx, () => discard(this.root, this.on, f), "discard");
   }
 
   doPush(cx) {
     const upstream = this.ahead?.upstream;
-    this.act(cx, () => push(this.root, this.on, upstream), "pushFailed");
+    this.act(cx, () => push(this.root, this.on, upstream), "push");
   }
 
   codeLine(row, side, th, index) {
@@ -733,22 +750,50 @@ export class Diff {
       .child(icon(copied ? "check" : "copy", 14).text_color(copied ? th.ansi2 : th.muted));
   }
 
-  fileRow(f, th, { selectable }) {
-    const parts = f.path.split("/"), name = parts.pop(), active = this.file?.path === f.path, arming = this.confirm === f.path;
-    return h_flex().id(`f-${f.path}`).h(30).flex_none().mx(4).px(6).gap(8).items_center().rounded(4).cursor_pointer()
+  fileRow(f, th) {
+    const parts = f.path.split("/"), name = parts.pop(), active = sameFile(this.file, f), arming = this.confirm === f;
+    const id = (f.staged ? "index-" : "file-") + f.path;
+    const actions = this.canEditChanges && !this.busy && (this.hoverRow === id || arming);
+    return h_flex().id(id).h(30).flex_none().mx(4).pl(f.staged == null ? 6 : 24).pr(6).gap(6).items_center().rounded(4).cursor_pointer()
       .bg(active ? th.selected : th.background).hover((s) => s.bg(th.hover))
       .on_click((_e, cx) => cx.spawn(async (cx) => { await this.openFile(f, cx); }))
-      .on_hover((h, cx) => { this.hoverRow = h ? f.path : (this.hoverRow === f.path ? null : this.hoverRow); if (!h && arming) this.confirm = null; cx.notify(); })
-      .when(selectable, (el) => el.child(checkbox(`inc-${f.path}`, !this.excluded.has(f.path), th, (cx) => { if (this.excluded.has(f.path)) this.excluded.delete(f.path); else this.excluded.add(f.path); cx.notify(); })))
-      .child(div().flex_none().max_w(170).truncate().text_color(th.foreground).child(name))
+      .on_hover((h, cx) => { this.hoverRow = h ? id : (this.hoverRow === id ? null : this.hoverRow); if (!h && arming) this.confirm = null; cx.notify(); })
+      .child(div().min_w(0).max_w(170).truncate().text_color(th.foreground).child(name))
       .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(th.dim).child(f.from ? `← ${f.from}` : parts.join("/")))
       .child(div().flex_none().text_size(11).text_color(th.ansi2).child(f.add ? `+${f.add}` : ""))
       .child(div().flex_none().text_size(11).text_color(th.ansi1).child(f.del ? `-${f.del}` : ""))
-      .when(selectable && (this.hoverRow === f.path || arming), (el) => el.child(div().id(`d-${f.path}`).h(18).px(arming ? 6 : 3).flex().items_center().rounded(4)
-        .text_size(11).text_color(arming ? th.ansi1 : th.dim).when(arming, (e) => e.bg(th.ansi1 + "14")).hover((s) => s.text_color(th.ansi1)).tooltip(t("discardChanges"))
+      .when(actions && !f.staged && !f.conflict, (el) => el.child(div().id("discard-" + id).h(22).flex_none().px(arming ? 6 : 4).flex().items_center().rounded(4)
+        .text_size(11).text_color(arming ? th.ansi1 : th.muted).when(arming, (e) => e.bg(th.ansi1 + "14")).hover((s) => s.text_color(th.ansi1)).tooltip(t(f.fresh ? "deleteUntracked" : "discardChanges"))
         .on_click((_e, cx) => { cx.stop_propagation(); this.doDiscard(f, cx); })
-        .child(arming ? t("discardConfirm") : icon("undo", 12))))
+        .child(arming ? t(f.fresh ? "deleteConfirm" : "discardConfirm") : icon("undo", 14))))
+      .when(actions && !arming, el => el.child(stageButton("stage-" + id, f.staged, false, th, cx => this.changeStage(cx, f.staged, f))))
       .child(badge(f.status, th));
+  }
+
+  fileGroup(staged, th) {
+    const key = staged ? "stagedChanges" : "changes";
+    const files = this.files.filter(f => f.staged === staged);
+    const count = staged ? this.stagedCount : this.changeCount;
+    const closed = this.collapsed.has(key);
+    const header = h_flex().id("group-" + key).h(30).flex_none().mx(4).px(6).gap(6).rounded(4)
+      .items_center().cursor_pointer().hover(s => s.bg(th.hover))
+      .on_click((_e, cx) => {
+        if (closed) this.collapsed.delete(key);
+        else this.collapsed.add(key);
+        cx.notify();
+      })
+      .child(icon(closed ? "chevron-right" : "chevron-down", 14).text_color(th.muted))
+      .child(div().text_size(12).font_semibold().text_color(count ? th.foreground : th.dim).child(t(key)))
+      .child(div().rounded(8).px(6).bg(th.raised).text_size(11).text_color(th.muted).child(String(count)))
+      .child(div().flex_1())
+      .when(this.canEditChanges && count > 0 && !this.busy && !this.conflicts, el =>
+        el.child(stageButton("all-" + key, staged, true, th, cx => this.changeStage(cx, staged))));
+    const rows = [header];
+    if (!closed) {
+      if (files.length < count) rows.push(div().px(28).py(4).text_size(11).text_color(th.dim).child(t("changesLimited")));
+      rows.push(...files.map(f => this.fileRow(f, th)));
+    }
+    return rows;
   }
 
   setFileSort(key, cx) {
@@ -786,32 +831,36 @@ export class Diff {
     const editable = this.canEditChanges;
     const noCommonCommit = this.comparison && !this.comparison.base;
     const hasFileList = Boolean(this.changesRoot && !noCommonCommit);
-    const picked = this.files.filter((f) => !this.excluded.has(f.path)).length;
-    const all = picked === this.files.length ? true : picked === 0 ? false : "some";
-    const ok = Boolean(this.summary.value().trim() && picked && !this.busy);
+    const count = hasFileList ? this.fileCount : 0;
+    const ok = Boolean(this.summary.value().trim() && count && !this.busy && !this.conflicts);
+    const rows = !count || this.comparison ? this.files.map(f => this.fileRow(f, th))
+      : [...this.fileGroup(true, th), ...this.fileGroup(false, th)];
     const field = (child) => div().w_full().px(10).rounded(6).border_1().border_color(th.input).bg(th.background)
       .on_mouse_down("left", (_e, cx) => { this.dismissCaret(cx); cx.stop_propagation(); }).child(child);
     return v_flex().size_full()
       .child(h_flex().h(36).flex_none().px(10).gap(8).items_center().border_b(1).border_color(th.border)
-        .when(editable && this.files.length > 0, (el) => el.child(checkbox("inc-all", all, th, (cx) => { this.excluded = this.excluded.size ? new Set() : new Set(this.files.map((f) => f.path)); cx.notify(); })))
         .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(th.muted)
-          .child(hasFileList ? t("changedFiles", { count: this.files.length }) : t("files")))
+          .child(hasFileList ? t("changedFiles", { count }) : t("files")))
         .child(this.fileSortMenu(th)))
       .when(this.selectedBranch && hasFileList, el => el.child(div().px(10).py(5).text_size(12).text_color(th.muted)
         .child(this.comparison ? t("branchComparison", { branch: this.branch }) : t("worktreeChanges"))))
-      .child(v_flex().id("dlg-files").flex_1().min_h(0).py(4).overflow_y_scrollbar().children(this.files.map((f) => this.fileRow(f, th, { selectable: editable })))
+      .child(v_flex().id("dlg-files").flex_1().min_h(0).py(4).overflow_y_scrollbar().children(rows)
         .when(!this.files.length && !this.error, el => el.child(div().p(10).text_size(12).text_color(th.dim)
           .child(t(!this.changesRoot ? "loadingChanges" : noCommonCommit ? "noCommonCommit" : "noChanges")))))
       .when(editable, el => el.child(v_flex().flex_none().p(10).gap(6).border_t(1).border_color(th.border)
         .child(div().text_size(11).font_semibold().text_color(th.dim).child(t("commitSection").toUpperCase()))
         .child(field(Input.new(this.summary).h(30).text_size(12).text_color(th.foreground)))
         .child(field(Textarea.new(this.body).py(6).text_size(12).text_color(th.foreground)))
+        .when(this.conflicts, el => el.child(div().text_size(11).text_color(th.ansi1).child(t("resolveConflicts"))))
         .child(h_flex().gap(8).items_center()
-          .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(th.dim).child(this.files.length ? t("includedCount", { included: picked, total: this.files.length }) : ""))
-          .when(this.ahead.count > 0, (el) => el.child(div().id("dlg-push").h(30).px(12).flex().items_center().gap(5).rounded(6).border_1().border_color(th.input).cursor_pointer()
+          .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(th.dim).child(count && !this.confirmAll ? t("stagedCount", { count: this.stagedCount }) : ""))
+          .when(this.confirmAll, el => el.child(div().id("cancel-all").px(8).py(5).rounded(4).text_size(12).cursor_pointer().hover(s => s.bg(th.hover))
+            .on_click((_e, cx) => { this.confirmAll = false; cx.notify(); }).child(t("cancel"))))
+          .when(!this.confirmAll && this.ahead.count > 0, (el) => el.child(div().id("dlg-push").h(30).px(12).flex().items_center().gap(5).rounded(6).border_1().border_color(th.input).cursor_pointer()
             .text_size(12).hover((s) => s.bg(th.hover)).on_click((_e, cx) => this.doPush(cx)).child(icon("arrow-up", 13)).child(t("pushCount", { count: this.ahead.count }))))
-          .child(div().id("dlg-commit").h(30).px(14).flex().items_center().rounded(6).bg(ok ? th.solid : th.raised).text_color(ok ? th.solid_foreground : th.dim).text_size(12)
-            .when(ok, (e) => e.cursor_pointer()).on_click((_e, cx) => this.doCommit(cx)).child(this.busy ? t("committing") : t("commit"))))));
+          .child(div().id(this.confirmAll ? "dlg-commit-all" : "dlg-commit").h(30).px(14).flex().items_center().rounded(6).bg(ok ? th.solid : th.raised).text_color(ok ? th.solid_foreground : th.dim).text_size(12)
+            .when(ok, (e) => e.cursor_pointer()).on_click((_e, cx) => this.doCommit(cx, this.confirmAll))
+            .child(t(this.busy === "commit" ? "committing" : this.confirmAll ? "commitAll" : "commit"))))));
   }
 
   historyList(th) {
@@ -824,7 +873,7 @@ export class Diff {
       .when(!this.commits.length && !this.error, el => el.child(div().p(10).text_size(12).text_color(th.dim)
         .child(t(this.reloadRequest || !this.root ? "loadingCommits" : "noCommits"))));
     const files = v_flex().id("dlg-history-files-" + (this.commit?.hash ?? "empty")).flex_1().min_h(0).py(4).overflow_y_scrollbar()
-      .children(this.commitFiles.map(f => this.fileRow(f, th, { selectable: false })))
+      .children(this.commitFiles.map(f => this.fileRow(f, th)))
       .when(this.commit && !this.loadingFiles && !this.commitFiles.length && !this.error,
         el => el.child(div().p(10).text_size(12).text_color(th.dim).child(t("noFileChanges"))));
     return v_flex().size_full().min_h(0).child(commits)
@@ -950,9 +999,10 @@ export class Diff {
         .child(v_flex().flex_1().min_w(0).h_full()
           .when(Boolean(f), (el) => el.child(h_flex().h(36).flex_none().px(12).gap(8).items_center().border_b(1).border_color(th.border)
             .child(badge(f.status, th)).child(this.filePath(f, th)).child(div().flex_1())
+            .when(f.staged != null, el => el.child(div().flex_none().text_size(11).text_color(th.muted).child(t(f.staged ? "stagedChanges" : "changes"))))
             .child(div().text_size(11).text_color(th.ansi2).child(`+${f.add}`)).child(div().text_size(11).text_color(th.ansi1).child(`-${f.del}`))))
           .when(this.findOpen, el => el.child(this.findBar(th)))
           .child(this.diffBody(th))))
-      .when(Boolean(this.error), (el) => el.child(div().px(14).py(8).border_t(1).border_color(th.border).text_size(12).text_color(th.ansi1).child(this.error)));
+      .when(Boolean(this.error || this.actionError), (el) => el.child(div().px(14).py(8).border_t(1).border_color(th.border).text_size(12).text_color(th.ansi1).child(this.error || this.actionError)));
   }
 }

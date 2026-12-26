@@ -1,7 +1,9 @@
 import { mock } from "node:test";
+import { readFile } from "node:fs/promises";
 
 export let InputState, Input, TextareaState, Textarea, Popover, ScrollHandle, VirtualListScrollHandle, set_theme;
-export let image, svg, theme, appHome, readTextFile, spaces, panes;
+export let image, svg, theme, appHome, spaces, panes;
+export const readTextFile = path => readFile(path, "utf8");
 export class View {}
 export let checking, nextCommand, props, closeOverlay, notify, run;
 export const focused = mock.fn();

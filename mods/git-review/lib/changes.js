@@ -21,44 +21,57 @@ function untab(text) {
 const IMAGE = /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i;
 export const isImage = (path) => IMAGE.test(path);
 
-// The working tree's changes: [{ path, from?, status: A|M|D|R|U, fresh, add, del, binary }].
+function numstat(output) {
+  const stats = new Map(), parts = output.split("\0");
+  for (let i = 0; i < parts.length; i++) {
+    const match = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(parts[i]);
+    if (!match) continue;
+    const [, a, d, path] = match;
+    // With -z a rename has an empty path followed by the old and new names.
+    const name = path || parts[(i += 2)];
+    if (name) stats.set(name, { add: Number(a) || 0, del: Number(d) || 0, binary: a === "-" });
+  }
+  return stats;
+}
+
+// Porcelain XY describes two independent diffs. The same path can occur in both.
 export async function readChanges(root, on, limit = 1000) {
   const run = (args) => exec("git", [...READ, ...args], { cwd: root, on });
-  const status = await run(["status", "--porcelain=v1", "-z", "--find-renames", "--untracked-files=all"]);
-  if (status.code !== 0) throw new Error(status.stderr);
-  const head = await run(["rev-parse", "--verify", "HEAD"]);
-  const stats = {};
-  const results = head.code === 0
-    ? [await run(["diff", "HEAD", "--numstat", "-z", "--find-renames"])]
-    : [await run(["diff", "--cached", "--numstat", "-z"]), await run(["diff", "--numstat", "-z"])];
-  for (const result of results) {
-    if (result.code !== 0) throw new Error(result.stderr);
-    // -z numstat: "a\td\tpath\0", or "a\td\t\0old\0new\0" for a rename.
-    const parts = result.stdout.split("\0");
-    for (let i = 0; i < parts.length; i++) {
-      const [a, d, path] = parts[i].split("\t");
-      if (a === undefined || d === undefined) continue;
-      const name = path || parts[(i += 2)];
-      if (!name) continue;
-      const old = stats[name] ?? { add: 0, del: 0 };
-      stats[name] = { add: old.add + (Number(a) || 0), del: old.del + (Number(d) || 0), binary: a === "-" };
-    }
-  }
+  const flags = ["--numstat", "-z", "--find-renames"];
+  const [status, cached, working] = await Promise.all([
+    run(["status", "--porcelain=v1", "-z", "--find-renames", "--untracked-files=all"]),
+    run(["diff", "--cached", ...flags]), run(["diff", ...flags])
+  ]);
+  for (const result of [status, cached, working]) if (result.code !== 0) throw new Error(result.stderr);
+  const indexStats = numstat(cached.stdout), workStats = numstat(working.stdout);
   const entries = status.stdout.split("\0");
-  const files = [];
-  for (let i = 0; i < entries.length && files.length < limit; i++) {
+  const staged = [], changes = [], paths = new Set();
+  for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
     if (!entry) continue;
-    const xy = entry.slice(0, 2), path = entry.slice(3), fresh = xy === "??";
-    const renamed = xy[0] === "R" || xy[1] === "R";
-    const from = renamed ? entries[++i] : undefined;
-    const conflict = xy.includes("U") || xy === "AA" || xy === "DD";
-    const s = conflict ? "U" : renamed ? "R" : xy.includes("D") ? "D" : fresh || xy.includes("A") ? "A" : "M";
-    let stat = stats[path] ?? { add: 0, del: 0 };
-    if (fresh && !stat.add && files.length < 200) stat = { ...stat, add: countLines(await readTextFile(`${root}/${path}`, { on }).catch(() => "")) };
-    files.push({ path, ...(from ? { from } : {}), status: s, fresh, ...stat });
+    const xy = entry.slice(0, 2), path = entry.slice(3);
+    paths.add(path);
+    if (xy === "??") {
+      const add = changes.length < Math.min(limit, 200)
+        ? countLines(await readTextFile(`${root}/${path}`, { on }).catch(() => "")) : 0;
+      changes.push({ path, staged: false, status: "U", fresh: true, add, del: 0 });
+      continue;
+    }
+    if (xy.includes("U") || xy === "AA" || xy === "DD") {
+      changes.push({ path, staged: false, status: "!", conflict: true, add: 0, del: 0 });
+      continue;
+    }
+    const from = /[RC]/.test(xy) ? entries[++i] : undefined;
+    for (const [side, code] of [xy[0], xy[1]].entries()) {
+      if (code === " ") continue;
+      const target = side === 0 ? staged : changes;
+      const stats = side === 0 ? indexStats : workStats;
+      target.push({ path, staged: side === 0, status: code, from: code === "R" ? from : undefined,
+        ...(stats.get(path) ?? { add: 0, del: 0 }) });
+    }
   }
-  return { files, hasHead: head.code === 0, limited: entries.filter(Boolean).length > limit };
+  return { files: [...staged.slice(0, limit), ...changes.slice(0, limit)], fileCount: paths.size,
+    stagedCount: staged.length, changeCount: changes.length, conflicts: changes.some(f => f.conflict) };
 }
 
 // A changed file's unified diff lines (from the first hunk), or a note.
@@ -70,19 +83,25 @@ function contextRows(text) {
   return { lines: text ? ["@@ -1 +1 @@", ...text.replace(/\n$/, "").split("\n").map(line => " " + line)] : [] };
 }
 
-export async function fileDiff(root, on, file, hasHead, full = false) {
-  if (file.fresh || (!hasHead && file.status === "A")) {
+const filePaths = file => file.from ? [file.from, file.path] : [file.path];
+
+export async function fileDiff(root, on, file, full = false) {
+  if (file.fresh) {
     const text = await readTextFile(`${root}/${file.path}`, { on }).catch(() => null);
     if (text === null) return { note: "unreadable" };
     if (text.includes("\0")) return { note: "binary" };
     const lines = text ? text.replace(/\n$/, "").split("\n") : [];
     return { lines: [`@@ -0,0 +1,${lines.length} @@`, ...lines.map(line => "+" + line)] };
   }
-  const paths = file.from ? [file.from, file.path] : [file.path];
-  const r = await exec("git", [...READ, "diff", contextFlag(full), ...(hasHead ? ["HEAD"] : []), "--find-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--", ...paths], { cwd: root, on });
+  const side = file.staged ? ["--cached"] : file.conflict ? ["--ours"] : [];
+  const r = await exec("git", [...READ, "--literal-pathspecs", "diff", ...side, contextFlag(full), "--find-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--", ...filePaths(file)], { cwd: root, on });
   if (r.code !== 0) throw new Error(r.stderr);
   const diff = hunks(r.stdout, file.binary);
-  if (full && diff.note === "empty" && file.status !== "D") return contextRows(await readTextFile(`${root}/${file.path}`, { on }));
+  if (full && diff.note === "empty" && file.status !== "D") {
+    if (!file.staged) return contextRows(await readTextFile(`${root}/${file.path}`, { on }));
+    const blob = await exec("git", ["cat-file", "blob", ":" + file.path], { cwd: root, on });
+    return contextRows(blob.code === 0 ? blob.stdout : null);
+  }
   return diff;
 }
 
@@ -137,24 +156,29 @@ export function splitRows(rows) {
   return out;
 }
 
-// Commits the given files only (all of them: plain add -A + commit).
-export async function commit(root, on, paths, all, summary, body) {
-  const message = ["-m", summary, ...(body ? ["-m", body] : [])];
-  const steps = all ? [["add", "-A"], ["commit", ...message]] : [["add", "-A", "--", ...paths], ["commit", ...message, "--", ...paths]];
-  for (const args of steps) {
-    const r = await exec("git", args, { cwd: root, on });
-    if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
-  }
+async function writeGit(root, on, args) {
+  const r = await exec("git", ["--literal-pathspecs", ...args], { cwd: root, on });
+  if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
 }
 
-// Throws away a file's changes: back to HEAD, or deleted if git never had it.
-export async function discard(root, on, file, hasHead) {
-  const r = file.fresh
-    ? await exec("git", ["clean", "-f", "--", file.path], { cwd: root, on })
-    : hasHead
-      ? await exec("git", ["restore", "--source=HEAD", "--staged", "--worktree", "--", ...(file.from ? [file.from, file.path] : [file.path])], { cwd: root, on })
-      : await exec("git", ["rm", "--cached", "-f", "-q", "--", file.path], { cwd: root, on });
-  if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
+export function stage(root, on, file) {
+  return writeGit(root, on, ["add", "-A", "--", ...(file ? filePaths(file) : ["."])]);
+}
+
+export function unstage(root, on, file) {
+  // Path-limited reset leaves the working tree alone, including before the first commit.
+  return writeGit(root, on, ["reset", "-q", "--", ...(file ? filePaths(file) : ["."])]);
+}
+
+export function commit(root, on, summary, body) {
+  return writeGit(root, on, ["commit", "-m", summary, ...(body ? ["-m", body] : [])]);
+}
+
+export function discard(root, on, file) {
+  if (file.staged || file.conflict) throw new Error("Cannot discard an index entry");
+  return writeGit(root, on, file.fresh
+    ? ["clean", "-f", "--", file.path]
+    : ["restore", "--worktree", "--", file.path]);
 }
 
 // How far the branch is ahead of its upstream (or of every remote when it has none).
@@ -221,15 +245,7 @@ export async function commitFiles(root, on, hash, base = null) {
   const [names, nums] = await Promise.all(["--name-status", "--numstat"].map(format =>
     git(root, [...revisions, format, "--find-renames", "-z", "--"], on)));
   if (!names.ok || !nums.ok) throw new Error(names.err || nums.err);
-  const stats = new Map();
-  const np = nums.out.split("\0");
-  for (let i = 0; i < np.length; i++) {
-    const match = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(np[i]);
-    if (!match) continue;
-    const [, a, d, path] = match;
-    const name = path || np[(i += 2)];
-    if (name) stats.set(name, { add: Number(a) || 0, del: Number(d) || 0, binary: a === "-" });
-  }
+  const stats = numstat(nums.out);
   const out = [], parts = names.out.split("\0").filter((x) => x !== "");
   for (let i = 0; i < parts.length; i++) {
     const code = parts[i];
@@ -249,17 +265,19 @@ export async function commitFiles(root, on, hash, base = null) {
 // For image diffs: writes the old (HEAD or a commit's parent) and new versions
 // into the mod's hidden cache and returns paths for image(). This computer only.
 export async function imageVersions(root, cacheDir, cacheRel, file, rev = "HEAD", next = null) {
+  if (file.staged) next = "";
+  else if (file.staged === false) rev = "";
   const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
   const ext = file.path.split(".").pop();
   const before = `${cacheDir}/${id}-a.${ext}`, after = `${cacheDir}/${id}-b.${ext}`;
   await exec("mkdir", ["-p", cacheDir]);
   const out = {};
-  if (file.status !== "A") {
+  if (file.status !== "A" && !file.fresh) {
     const r = await exec("sh", ["-c", 'git show "$1:$2" > "$3"', "x", rev, file.from ?? file.path, before], { cwd: root });
     if (r.code === 0) out.before = `${cacheRel}/${id}-a.${ext}`;
   }
   if (file.status !== "D") {
-    const r = next
+    const r = next != null
       ? await exec("sh", ["-c", 'git show "$1:$2" > "$3"', "x", next, file.path, after], { cwd: root })
       : await exec("cp", [`${root}/${file.path}`, after]);
     if (r.code === 0) out.after = `${cacheRel}/${id}-b.${ext}`;
