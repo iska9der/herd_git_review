@@ -5,7 +5,7 @@ import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { exec, focused, text, highlights, selectable, shared } from "./fixtures/herdr.mjs";
+import { exec, focused, watchFolder, text, highlights, selectable, shared } from "./fixtures/herdr.mjs";
 
 const hooks = registerHooks({
   resolve(name, context, next) {
@@ -89,6 +89,114 @@ test("Only returning to this review refreshes it, once, after any write finishes
   assert.deepEqual(calls, [true, true]);
 });
 
+function liveReview(t, on = null) {
+  let pane = "review", pending;
+  const calls = [];
+  const panel = {
+    tab: "changes", root: "C:/Project", on,
+    reload: (_cx, refresh, changed) => calls.push({ refresh, changed })
+  };
+  const review = Object.assign(new GitReview(), { pane, panel });
+  const cx = {
+    spawn: fn => fn(cx),
+    timer: { after(ms, fn) {
+      const id = setTimeout(() => fn(cx), ms);
+      return { cancel: () => clearTimeout(id) };
+    } }
+  };
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  focused.mock.mockImplementation(() => ({ pane }));
+  watchFolder.mock.mockImplementation(root => {
+    pending = { root, ...Promise.withResolvers() };
+    const request = pending;
+    request.promise.cancel = () => { request.cancelled = true; request.resolve([]); };
+    return request.promise;
+  });
+  t.after(() => {
+    review.watch?.close();
+    for (const fn of [focused, watchFolder]) { fn.mock.resetCalls(); fn.mock.restore(); }
+  });
+  const tick = (ms = 0) => { t.mock.timers.tick(ms); review.checkFocus(cx); };
+  tick();
+  return { panel, calls, tick, pending: () => pending, focus: value => { pane = value; tick(); } };
+}
+
+test("Changes batches Windows paths, ignores Git lock noise and queues events during a reload", async t => {
+  const { calls, tick, pending, panel } = liveReview(t);
+  pending().resolve(["\\\\?\\C:\\Project\\.git\\index.lock"]);
+  await Promise.resolve();
+  tick(12000);
+  assert.equal(calls.length, 0);
+  pending().resolve(["\\\\?\\c:\\project\\src\\one.txt"]);
+  await Promise.resolve();
+  tick(800);
+  pending().resolve(["C:/Project/two.txt"]);
+  await Promise.resolve();
+  tick(999);
+  assert.equal(calls.length, 0);
+  tick(1);
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].changed("src/one.txt"));
+  assert.ok(calls[0].changed("two.txt"));
+  assert.equal(calls[0].changed("other.txt"), false);
+  panel.reloadRequest = {};
+  pending().resolve(["C:/Project/.git/index"]);
+  await Promise.resolve();
+  tick(1000);
+  assert.equal(calls.length, 1);
+  panel.reloadRequest = null;
+  tick();
+  assert.equal(calls.length, 2);
+  assert.ok(calls[1].changed("other.txt"));
+});
+
+test("Only the visible working tree is watched, including a branch checked out elsewhere", async t => {
+  const { calls, tick, pending, panel, focus } = liveReview(t);
+  const initial = pending();
+  initial.resolve(["C:/Project/one.txt"]);
+  await Promise.resolve();
+  const current = pending();
+  focus("terminal");
+  assert.ok(current.cancelled);
+  tick(15000);
+  assert.equal(calls.length, 0);
+  focus("review");
+  assert.equal(calls.length, 1);
+  const resumed = pending();
+  panel.selectedBranch = { ref: "refs/heads/other" };
+  panel.changesRoot = "C:/Other";
+  tick();
+  assert.ok(resumed.cancelled);
+  assert.equal(pending().root, "C:/Other");
+  panel.tab = "history";
+  tick();
+  assert.ok(pending().cancelled);
+  panel.tab = "changes";
+  panel.comparison = { base: "a", tip: "b" };
+  tick(15000);
+  assert.equal(watchFolder.mock.calls.length, 4);
+  assert.equal(calls.length, 1);
+});
+
+for (const on of [null, "remote"]) {
+  test(`Changes polls every ten seconds for ${on ? "remote" : "unwatchable"} folders`, async t => {
+    const { tick, calls, pending } = liveReview(t, on);
+    if (on) assert.equal(watchFolder.mock.calls.length, 0);
+    else {
+      pending().reject(new Error("unsupported"));
+      await Promise.resolve();
+    }
+    tick(9999);
+    assert.equal(calls.length, 0);
+    tick(1);
+    assert.ok(calls[0].changed("sample.txt"));
+    tick(9999);
+    assert.equal(calls.length, 1);
+    tick(1);
+    assert.equal(calls.length, 2);
+  });
+}
+
 test("Switching repositories keeps History open, isolates drafts and ignores late Git results", async t => {
   const { diff, cx } = scrollFixture("split");
   const input = text => ({ value: () => text, set_value: value => { text = value; } });
@@ -157,11 +265,13 @@ for (const view of ["split", "unified"]) {
     diff.offsetX = 16;
     const originalRows = diff.rows;
     status = " M another.txt\0 M sample.txt\0";
-    await diff.reload(cx, true);
+    exec.mock.resetCalls();
+    await diff.reload(cx, true, path => path === "another.txt");
+    assert.ok(!exec.mock.calls.some(({ arguments: [, args] }) => args.includes("--no-color")));
     assert.deepEqual(diff.files.map(f => f.path), ["another.txt", "sample.txt"]);
     assert.equal(diff.rows, originalRows);
     patch = patch.replace("+new", "+edited\n+extra");
-    await diff.reload(cx, true);
+    await diff.reload(cx, true, path => path === "sample.txt");
     assert.equal(diff.file.path, "sample.txt");
     assert.equal(diff.rows[2].text, "edited");
     assert.equal(diff.showCaret, true);

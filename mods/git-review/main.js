@@ -1,6 +1,7 @@
 import { div, View } from "gpui-kit";
 import { checking, focused, nextCommand, props } from "herdr";
 import { Diff } from "./parts/diff.js";
+import { ChangesWatch } from "./lib/changes-watch.js";
 import { registerReview, toggleReview } from "./lib/review-tabs.js";
 
 export default class GitReview extends View {
@@ -30,16 +31,37 @@ export default class GitReview extends View {
     if (!this.pane) return;
     if (focused()?.pane !== this.pane) {
       this.away = true;
-    } else if (this.away && !this.panel.busy) {
+      this.watch?.close();
+      this.watch = null;
+      return;
+    }
+    this.watchChanges(cx);
+    if (this.panel.busy || this.panel.reloadRequest || this.panel.loadToken || this.panel.dragStart) return;
+    if (this.away) {
       this.away = false;
       cx.spawn(cx => this.panel.reload(cx, true));
+    } else {
+      const changed = this.watch?.take();
+      if (changed) cx.spawn(cx => this.panel.reload(cx, true, changed));
     }
+  }
+
+  watchChanges(cx) {
+    const { tab, selectedBranch, comparison, changesRoot, root, on } = this.panel;
+    const folder = tab === "changes" && !comparison && (selectedBranch ? changesRoot : root);
+    if (this.watch?.root === folder) return;
+    this.watch?.close();
+    this.watch = folder ? new ChangesWatch(folder, on, cx, cx => this.checkFocus(cx)) : null;
   }
 
   render(cx) {
     if (!this.panel) return div();
     if (this.review.root && !this.pane) this.pane = registerReview(this.review);
+    if (this.pane && !this.away) this.watchChanges(cx);
     return this.panel.render(cx);
   }
-  close(cx) { this.panel?.close(cx); }
+  close(cx) {
+    this.watch?.close();
+    this.panel?.close(cx);
+  }
 }

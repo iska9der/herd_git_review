@@ -1,6 +1,6 @@
 # Git Review for Herdr
 
-Use English for all project work.
+Reply to the user in the language they use to address you, including progress updates and questions. Use English for project files, code comments and commit messages.
 
 Git Review opens the active terminal's working tree diff and commit history in a dedicated Herdr tab. Edit the source in `mods/git-review/`. Herdr loads the JavaScript directly, so you can test changes without a build step.
 

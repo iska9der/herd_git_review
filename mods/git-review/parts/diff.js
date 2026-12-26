@@ -33,6 +33,13 @@ function sameRows(rows, previous) {
   });
 }
 
+function needsDiff(file, selected, pathChanged) {
+  // An edit can replace text without changing either line count.
+  return pathChanged(file.path) || (file.from && pathChanged(file.from)) ||
+    file.status !== selected.status || file.from !== selected.from || file.fresh !== selected.fresh ||
+    file.add !== selected.add || file.del !== selected.del || file.binary !== selected.binary;
+}
+
 function codeText(row, side, range, color) {
   const id = "diff-code-" + side + "-" + row.idx;
   // Keep empty lines selectable without adding a column to the file text.
@@ -130,9 +137,9 @@ export class Diff {
     if ((await repoOf(root, this.on))?.top !== root) throw new Error(t("notGit"));
   }
 
-  async reload(cx, refresh = false) {
+  async reload(cx, refresh = false, pathChanged = null) {
     if (!this.root) return;
-    if (refresh) this.scanRepositories(cx);
+    if (refresh && !pathChanged) this.scanRepositories(cx);
     const request = this.reloadRequest = {};
     try {
       if (this.root !== this.reviewRoot) {
@@ -163,19 +170,24 @@ export class Diff {
         if (this.reloadRequest !== request) return;
         const { hasHead, comparison } = changes;
         const files = sortFiles(changes.files, this.fileSort);
+        const previousRoot = this.changesRoot;
         this.changesRoot = changes.root ?? this.root;
         this.comparison = comparison; this.files = files; this.hasHead = hasHead; this.ahead = outgoing;
         if (!branch) {
           for (const path of this.excluded) if (!files.some(f => f.path === path)) this.excluded.delete(path);
         }
         const selected = this.file && files.find(f => f.path === this.file.path);
-        if (selected && refresh) await this.openFile(selected, cx, "refresh");
-        else if (!selected) await this.openFile(files[0] ?? null, cx);
+        if (!selected) await this.openFile(files[0] ?? null, cx);
+        else if (refresh) {
+          if (!pathChanged || previousRoot !== this.changesRoot || needsDiff(this.file, selected, pathChanged)) {
+            await this.openFile(selected, cx, "refresh");
+          } else this.file = selected;
+        }
       }
     } catch (e) {
       if (this.reloadRequest !== request) return;
       this.error = String(e?.message ?? e);
-      if (this.tab === "changes") {
+      if (this.tab === "changes" && !pathChanged) {
         this.changesRoot = null; this.comparison = null; this.files = []; this.showFile(null);
       }
     }
