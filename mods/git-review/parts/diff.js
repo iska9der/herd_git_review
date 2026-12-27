@@ -1,5 +1,5 @@
 import { div, image } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Popover, Scrollbar, ScrollHandle, TextView, VirtualListScrollHandle, v_virtual_list, set_theme } from "gpui-base";
+import { v_flex, h_flex, Checkbox, InputState, Input, TextareaState, Textarea, Popover, Scrollbar, ScrollHandle, TextView, VirtualListScrollHandle, v_virtual_list, set_theme } from "gpui-base";
 import { theme, settings, shared, setShared, appHome, window } from "herdr";
 import { t } from "../lib/i18n.js";
 import { childRepositories, git, here, repoOf } from "../lib/git.js";
@@ -7,7 +7,8 @@ import { readChanges, readBranchChanges, fileDiff, commitFileDiff, unifiedRows, 
 import { icon } from "../lib/ui.js";
 import { caretColumn, codePosition, FileSearch } from "../lib/find.js";
 import { sortFiles } from "../lib/file-sort.js";
-import { SplitSelection } from "../lib/split-selection.js";
+import { CodeSelection } from "../lib/code-selection.js";
+import { columnAt, textCells, WrapLayout } from "../lib/wrap.js";
 import { badge, stageButton } from "./changes.js";
 import { DiffMinimap } from "./minimap.js";
 
@@ -42,10 +43,10 @@ function needsDiff(file, selected, pathChanged) {
     file.add !== selected.add || file.del !== selected.del || file.binary !== selected.binary;
 }
 
-function codeText(row, side, range, color) {
-  const id = "diff-code-" + side + "-" + row.idx;
+function codeText(row, side, range, color, selectable) {
+  const id = "diff-code-" + side + "-" + row.idx + (row.start ? "-" + row.start : "");
   // Keep empty lines selectable without adding a column to the file text.
-  const code = TextView.markdown(id, literal(row.text || " ")).raw_html(false).scrollable(false).selectable(side === "unified").cursor_text();
+  const code = TextView.markdown(id, literal(row.text || " ")).raw_html(false).scrollable(false).selectable(selectable).cursor_text();
   if (range && range.end > range.start) {
     // TextView expects UTF-16 offsets in the encoded Markdown source.
     const start = literal(row.text.slice(0, range.start)).length;
@@ -90,9 +91,11 @@ export class Diff {
     this.selectedBranch = null;
     this.branchMenuOpen = false;
     this.sortMenuOpen = false;
+    this.settingsMenuOpen = false;
     const savedSort = shared(SORT_SETTING);
     this.fileSort = FILE_SORT_KEYS.includes(savedSort) ? savedSort : "path";
     this.view = (shared("git-review.view") ?? localStorage.getItem("view")) === "split" ? "split" : "unified";
+    this.wrap = shared("git-review.wrap") ?? true;
     this.full = (shared("git-review.context") ?? localStorage.getItem("context")) === "full";
     this.files = []; this.commits = []; this.commit = null; this.commitFiles = [];
     this.collapsed = new Set();
@@ -207,6 +210,8 @@ export class Diff {
       this.findOrigin = null;
     }
     this.minimap.setRows([]);
+    this.layout = null;
+    this.revealAfterMeasure = false;
     this.splitDrag = null;
     this.contentWidth = 0;
     this.offsetX = 0;
@@ -246,7 +251,7 @@ export class Diff {
 
   setDiff(d, reason) {
     const rows = d.lines && unifiedRows(d.lines);
-    // Search hits and Split selections reference the displayed rows.
+    // Search hits and selections reference the original rows.
     if (reason === "refresh" && rows && sameRows(rows, this.rows)) return;
     this.search = null;
     this.clearSelection();
@@ -267,7 +272,7 @@ export class Diff {
       this.rows = []; this.split = [];
       this.note = t(d.note === "binary" ? "binaryChanged" : d.note === "unreadable" ? "fileUnreadable" : "noTextDiff");
     }
-    this.minimap.setRows(this.displayRows, { revealFirst: reason === "open" && !this.findPending });
+    this.reflow(reason === "open" && !this.findPending);
   }
 
   setTab(tab, cx, branch = this.selectedBranch) {
@@ -328,6 +333,52 @@ export class Diff {
   }
 
   get displayRows() { return this.view === "split" ? this.split : this.rows; }
+  get screenRows() { return this.layout?.rows ?? this.displayRows; }
+
+  reflow(revealFirst = false, keepPosition = false) {
+    const top = keepPosition ? Math.floor(this.scroll.offset().y / ROW) : 0;
+    const index = this.layout?.indices[top] ?? top;
+    const split = this.view === "split";
+    const item = this.layout?.rows[top];
+    const side = !split ? null : item?.hunk ? "hunk" : item?.left ? "left" : "right";
+    const column = (side ? item?.[side] : item)?.start ?? 0;
+    const measured = this.viewportWidth > 0 && this.cellWidth > 0;
+    this.revealAfterMeasure = revealFirst && this.wrap && !measured;
+    this.layout = null;
+    if (this.wrap && measured) {
+      const width = split ? this.splitColumnWidth - SPLIT_GUTTER : this.viewportWidth - SCROLLBAR_WIDTH - UNIFIED_GUTTER;
+      const columns = px => Math.max(1, Math.floor((px - 4) / this.cellWidth));
+      this.layout = new WrapLayout(this.displayRows, split, columns(width), columns(this.viewportWidth - SCROLLBAR_WIDTH - 20));
+    }
+    this.minimap.setRows(this.screenRows, { revealFirst: revealFirst && !this.revealAfterMeasure });
+    if (keepPosition && !revealFirst) {
+      const next = this.layout?.screenIndex(index, side, column) ?? index;
+      if (top !== next) this.scroll.scroll_to_item(next, "top");
+    }
+  }
+
+  measureViewport(width, cellWidth, cx) {
+    if (this.viewportWidth === width && this.cellWidth === cellWidth) return;
+    this.viewportWidth = width;
+    this.cellWidth = cellWidth;
+    this.splitColumnWidth = Math.max(0, ((width || 0) - 1) / 2 - SCROLLBAR_WIDTH);
+    this.offsetX = Math.min(this.offsetX, this.maxOffset());
+    this.splitDrag = null;
+    if (this.wrap) this.reflow(this.revealAfterMeasure || this.minimap.revealPending, true);
+    cx.notify();
+  }
+
+  setWrap(wrap, cx) {
+    if (this.wrap === wrap) return;
+    this.wrap = wrap;
+    setShared("git-review.wrap", wrap);
+    this.splitDrag = null;
+    this.offsetX = 0;
+    this.clearSelection();
+    this.reflow(false, true);
+    if (this.search?.current) this.revealMatch(this.search.current);
+    cx.notify();
+  }
 
   clearSelection() {
     this.selection = null;
@@ -349,34 +400,41 @@ export class Diff {
     return true;
   }
 
-  // Split cells share a virtual list. Native selection walks both cells in
-  // row order, so handle Split drags on the viewport and lock the starting side.
-  splitPoint(e, side = e.local_position.x < e.bounds.width / 2 ? "left" : "right") {
+  // Translate a viewport click into the original line and UTF-16 column.
+  codePoint(e, side = this.view === "unified" ? "unified" : e.local_position.x < e.bounds.width / 2 ? "left" : "right") {
     const zoom = settings().zoom;
     const p = e.local_position;
     const x = p.x / zoom - (side === "right" ? this.splitColumnWidth + SCROLLBAR_WIDTH + 1 : 0);
     const y = Math.floor((this.scroll.offset().y + p.y / zoom) / ROW);
-    const index = Math.max(0, Math.min(this.split.length - 1, y));
-    const item = this.split[index];
-    const row = item?.[side];
-    const offset = x < SPLIT_GUTTER ? 0 : x - SPLIT_GUTTER + this.offsetX;
+    const screen = Math.max(0, Math.min(this.screenRows.length - 1, y));
+    const index = this.layout?.indices[screen] ?? screen;
+    const item = this.screenRows[screen];
+    const unified = side === "unified";
+    const part = unified ? item : item?.[side];
+    const row = part?.source ?? part;
+    const gutter = unified ? UNIFIED_GUTTER : SPLIT_GUTTER;
+    const offset = x < gutter ? 0 : x - gutter + (this.wrap ? 0 : this.offsetX);
     // A click in a gap still anchors search at the opposite line.
-    const origin = y === index ? codePosition(row ?? item?.left ?? item?.right, offset, this.cellWidth) : null;
-    const column = y > index ? row?.text.length : origin?.column;
-    return { side, index, column: column ?? 0, x, row, origin };
+    const hit = part ?? item?.left ?? item?.right;
+    const origin = y === screen ? codePosition(hit, offset, this.cellWidth) : null;
+    if (origin && this.wrap) origin.column = (hit.start ?? 0) + columnAt(hit.text, offset / this.cellWidth);
+    const line = unified ? row : this.split[index]?.[side];
+    const column = y > screen || !part ? line?.text.length : origin?.column;
+    return { side, index, column: column ?? 0, x, row, origin, gutter };
   }
 
   startSelection(e, cx) {
     if (!e.local_position || !e.bounds || !this.cellWidth) return;
-    const point = this.splitPoint(e);
-    if (point.x < 0 || point.x >= this.splitColumnWidth) return;
+    const point = this.codePoint(e);
+    const width = this.view === "split" ? this.splitColumnWidth : this.viewportWidth - SCROLLBAR_WIDTH;
+    if (point.x < 0 || point.x >= width) return;
     this.clearSelection();
-    this.activeSide = point.side;
+    if (this.view === "split") this.activeSide = point.side;
     this.findOrigin = point.origin;
     this.showCaret = false;
     this.resetFind();
-    if (point.row && point.origin && point.x >= SPLIT_GUTTER) {
-      this.selection = new SplitSelection(this.split, point.side, point, e.click_count ?? 1);
+    if (point.row && point.origin && point.x >= point.gutter) {
+      this.selection = new CodeSelection(this.displayRows, point.side, point, e.click_count ?? 1);
       this.dragStart = e.position;
       this.handle.focus();
     }
@@ -387,7 +445,7 @@ export class Diff {
     if (!this.selection || !this.dragStart || !e.local_position) return;
     if (!this.selection.dragging && !this.isCodeDrag(e)) return;
     this.selection.dragging = true;
-    const point = this.splitPoint(e, this.selection.side);
+    const point = this.codePoint(e, this.selection.side);
     const head = this.selection.head;
     if (point.index === head.index && point.column === head.column) return;
     this.selection.head = point;
@@ -397,7 +455,7 @@ export class Diff {
   // Herdr forbids event handlers in virtual rows. Observe drags on the viewport.
   trackCodeDrag(e, cx) {
     if (e.pressed_button !== "left") { this.dragStart = null; return; }
-    if (this.view === "split") { this.extendSelection(e, cx); return; }
+    if (this.view === "split" || this.wrap) { this.extendSelection(e, cx); return; }
     this.dragStart ??= e.position;
     if (this.showCaret && this.isCodeDrag(e)) {
       this.showCaret = false;
@@ -418,10 +476,10 @@ export class Diff {
     const p = e.local_position, box = e.bounds;
     if (!p || !box || p.x < 0 || p.y < 0 || p.x >= box.width || p.y >= box.height) return;
     const zoom = settings().zoom;
-    if (this.view === "split") {
-      const point = this.splitPoint(e);
-      if (point.x < 0 || point.x >= this.splitColumnWidth) return;
-      this.activeSide = point.side;
+    if (this.view === "split" || this.wrap) {
+      const point = this.codePoint(e);
+      if (point.x < 0 || point.x >= (this.view === "split" ? this.splitColumnWidth : this.viewportWidth - SCROLLBAR_WIDTH)) return;
+      if (this.view === "split") this.activeSide = point.side;
       this.findOrigin = point.origin;
     } else {
       if (p.x / zoom >= box.width / zoom - SCROLLBAR_WIDTH) return;
@@ -440,7 +498,7 @@ export class Diff {
     this.splitDrag = null;
     this.view = view; setShared("git-review.view", view);
     this.search = null;
-    this.minimap.setRows(this.displayRows);
+    this.reflow();
   }
 
   // Find temporarily reveals unchanged lines without overwriting the user's preference.
@@ -489,11 +547,14 @@ export class Diff {
       this.search = new FileSearch(this.displayRows, query, this.view === "split" ? this.activeSide : null, this.findOrigin);
     }
     const match = this.search.move(direction);
-    if (match) {
-      this.search.bounds = {};
-      this.scroll.scroll_to_item(match.index, "center");
-    }
+    if (match) this.revealMatch(match);
     cx.notify();
+  }
+
+  revealMatch(match) {
+    this.search.bounds = this.wrap ? null : {};
+    const index = this.layout?.screenIndex(match.index, this.view === "split" ? this.activeSide : null, match.start);
+    this.scroll.scroll_to_item(index ?? match.index, "center");
   }
 
   // Measure just the active hit and its prefix in the diff font. The width
@@ -578,22 +639,26 @@ export class Diff {
     // Both cells refer to the same row for unchanged lines.
     const active = side === "unified" || side === this.activeSide;
     const match = active ? this.search?.current : null;
-    const column = active && this.showCaret && !match ? caretColumn(row, this.findOrigin) : null;
+    const source = row.source ?? row;
+    const start = row.start ?? 0, end = start + row.text.length;
+    const column = active && this.showCaret && !match ? caretColumn(source, this.findOrigin) : null;
+    const caret = column != null && column >= start && (column < end || end === source.text.length);
     const selected = this.selection?.side === side && !this.selection.empty ? this.selection.range(index) : null;
-    const range = selected ?? (match?.row === row ? match : null);
+    const range = selected ?? (match?.row === source ? match : null);
+    const local = range && { start: Math.max(0, range.start - start), end: Math.min(row.text.length || 1, range.end - start) };
     const color = selected ? this.selectionColor : match && th.ansi3.slice(0, 7) + "88";
-    return div().relative().whitespace_nowrap().child(codeText(row, side, range, color))
-      .when(column != null && window()?.active !== false, el => el.child(codeCaret(column * this.cellWidth, th)));
+    return div().relative().whitespace_nowrap().child(codeText(row, side, local, color, side === "unified" && !this.wrap))
+      .when(caret && window()?.active !== false, el => el.child(codeCaret(textCells(row.text.slice(0, column - start)) * this.cellWidth, th)));
   }
 
   lineRow(r, th) {
     if (r.kind === "@" || r.kind === "") return div().w_full().px(10).h(ROW).flex_none().truncate().bg(th.raised).text_color(th.dim).child(r.text);
     return h_flex().w_full().h(ROW).flex_none().gap(8).cursor_text()
       .when(r.kind === "+", (e) => e.bg(th.ansi2 + "18")).when(r.kind === "-", (e) => e.bg(th.ansi1 + "18"))
-      .child(div().w(36).flex_none().text_right().text_color(th.dim).child(r.old === undefined ? "" : String(r.old)))
-      .child(div().w(36).flex_none().text_right().text_color(th.dim).child(r.new === undefined ? "" : String(r.new)))
-      .child(div().w(10).flex_none().text_color(th.dim).child(r.kind === " " ? "" : r.kind))
-      .child(this.codeLine(r, "unified", th).flex_1().min_w(0));
+      .child(div().w(36).flex_none().text_right().text_color(th.dim).child(r.start || r.old === undefined ? "" : String(r.old)))
+      .child(div().w(36).flex_none().text_right().text_color(th.dim).child(r.start || r.new === undefined ? "" : String(r.new)))
+      .child(div().w(10).flex_none().text_color(th.dim).child(r.start || r.kind === " " ? "" : r.kind))
+      .child(this.codeLine(r, "unified", th, r.idx).flex_1().min_w(0));
   }
 
   splitCell(r, side, th, index) {
@@ -602,12 +667,14 @@ export class Diff {
     const mark = side === "left" ? r.kind === "-" : r.kind === "+";
     return h_flex().flex_1().min_w(0).h_full().gap(8).overflow_hidden().cursor_text()
       .when(mark, (e) => e.bg((side === "left" ? th.ansi1 : th.ansi2) + "18"))
-      .child(div().w(36).flex_none().text_right().text_color(th.dim).child(num === undefined ? "" : String(num)))
+      .child(div().w(36).flex_none().text_right().text_color(th.dim).child(r.start || num === undefined ? "" : String(num)))
       .child(div().relative().flex_1().min_w(0).h_full().overflow_hidden()
-        .child(this.codeLine(r, side, th, index).absolute().left(-this.offsetX).top(0).w(this.contentWidth)));
+        .child(this.codeLine(r, side, th, index).absolute().left(-this.offsetX).top(0)
+          .w(this.wrap ? Math.max(0, this.splitColumnWidth - SPLIT_GUTTER) : this.contentWidth)));
   }
 
   maxOffset() {
+    if (this.wrap) return 0;
     return Math.max(0, this.contentWidth - this.splitColumnWidth + SPLIT_GUTTER);
   }
 
@@ -673,6 +740,9 @@ export class Diff {
     const font = settings().font_family ?? "JetBrains Mono";
     const rail = this.minimap.railWidth;
     const splitView = this.view === "split";
+    const screenRows = this.screenRows;
+    const bottom = this.wrap ? 0 : 10;
+    const resize = (size, cx) => this.measureViewport(size.width / settings().zoom, this.cellWidth, cx);
     const paneWidth = this.splitColumnWidth + SCROLLBAR_WIDTH;
     const match = this.search?.current;
     const bounds = this.search?.bounds;
@@ -689,52 +759,46 @@ export class Diff {
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .child(h_flex().absolute().top(0).left(0).w_full().h(1).opacity(0).overflow_hidden()
           .child(div().id("diff-cell-width").flex_none().whitespace_nowrap().child(FONT_SAMPLE)
-            .on_size_change(s => { this.cellWidth = s.width / settings().zoom / FONT_SAMPLE.length; })))
-        .when(splitView, el => el.on_scroll_wheel((e, cx) => {
+            .on_size_change((s, cx) => this.measureViewport(this.viewportWidth, s.width / settings().zoom / FONT_SAMPLE.length, cx))))
+        .when(splitView && !this.wrap, el => el.on_scroll_wheel((e, cx) => {
           if (Math.abs(e.delta.x) > Math.abs(e.delta.y)) this.panSplit(this.offsetX - e.delta.x, cx);
         }))
         .child(splitView
-          ? div().id("split-viewport").absolute().inset_0().right(rail).bottom(10).overflow_hidden()
+          ? div().id("split-viewport").absolute().inset_0().right(rail).bottom(bottom).overflow_hidden()
             .on_mouse_down("left", (e, cx) => this.startSelection(e, cx))
             .on_window_mouse_move((e, cx) => this.trackCodeDrag(e, cx))
             .on_window_mouse_up("left", (e, cx) => this.positionCaret(e, cx))
-            .on_size_change((s, cx) => {
-              const width = Math.max(0, (s.width / settings().zoom - 1) / 2 - SCROLLBAR_WIDTH);
-              if (this.splitColumnWidth !== width) {
-                this.splitColumnWidth = width;
-                this.offsetX = Math.min(this.offsetX, this.maxOffset());
-                this.splitDrag = null;
-                cx.notify();
-              }
-            })
-            .child(v_virtual_list("diff-split", this.split.length, ROW, (i) => `s:${i}`, (range) => this.split.slice(range.start, range.end).map((x, i) =>
+            .on_size_change(resize)
+            .child(v_virtual_list("diff-split", screenRows.length, ROW, (i) => `s:${i}`, (range) => screenRows.slice(range.start, range.end).map((x, i) =>
             x.hunk ? div().w_full().px(10).h(ROW).flex_none().truncate().bg(th.raised).text_color(th.dim).child(x.hunk.text)
               : h_flex().w_full().h(ROW).flex_none()
-                .child(this.splitCell(x.left, "left", th, range.start + i)).child(div().w(SCROLLBAR_WIDTH).flex_none())
+                .child(this.splitCell(x.left, "left", th, this.layout?.indices[range.start + i] ?? range.start + i)).child(div().w(SCROLLBAR_WIDTH).flex_none())
                 .child(div().w(1).flex_none().h_full().bg(th.border))
-                .child(this.splitCell(x.right, "right", th, range.start + i)).child(div().w(SCROLLBAR_WIDTH).flex_none()))).track_scroll(this.scroll).absolute().inset_0())
+                .child(this.splitCell(x.right, "right", th, this.layout?.indices[range.start + i] ?? range.start + i)).child(div().w(SCROLLBAR_WIDTH).flex_none()))).track_scroll(this.scroll).absolute().inset_0())
           // Nested flex leaves size_full() with no height here; pin to the box instead.
-          : div().id("diff-x").absolute().inset_0().right(rail).bottom(10).overflow_x_scroll().track_scroll(this.unifiedX)
+          : div().id(this.wrap ? "unified-wrap" : "diff-x").absolute().inset_0().right(rail).bottom(bottom).on_size_change(resize)
+            .when(this.wrap, el => el.overflow_hidden().on_mouse_down("left", (e, cx) => this.startSelection(e, cx)))
+            .when(!this.wrap, el => el.overflow_x_scroll().track_scroll(this.unifiedX))
             .on_window_mouse_move((e, cx) => this.trackCodeDrag(e, cx))
             .on_window_mouse_up("left", (e, cx) => this.positionCaret(e, cx))
-            .child(div().w_full().min_w(Math.max(400, this.contentWidth + 120)).h_full()
+            .child(div().w_full().min_w(this.wrap ? 0 : Math.max(400, this.contentWidth + 120)).h_full()
             // The outer horizontal scroller also responds to an ordinary vertical wheel.
             .on_scroll_wheel((e, cx) => {
               if (!e.modifiers.shift && Math.abs(e.delta.y) >= Math.abs(e.delta.x)) cx.stop_propagation();
             })
-            .child(v_virtual_list("diff-unified", this.rows.length, ROW, (i) => `u:${i}`, (range) => this.rows.slice(range.start, range.end).map((r) => this.lineRow(r, th))).track_scroll(this.scroll).size_full()))
+            .child(v_virtual_list("diff-unified", screenRows.length, ROW, (i) => `u:${i}`, (range) => screenRows.slice(range.start, range.end).map((r) => this.lineRow(r, th))).track_scroll(this.scroll).size_full()))
             // ScrollHandle reveals direct children. The second child marks the matched columns.
             .when(measured, el => el.child(div().absolute().top(0).left(UNIFIED_GUTTER + bounds.x).w(bounds.width + SCROLLBAR_WIDTH).h(1))))
-        .when(Boolean(match) && !measured, el => el.child(this.measureMatch(match, bounds)))
-        .child(div().absolute().left(0).right(rail + (splitView ? 0 : SCROLLBAR_WIDTH)).bottom(0).h(10).child(splitView
+        .when(!this.wrap && Boolean(match) && !measured, el => el.child(this.measureMatch(match, bounds)))
+        .when(!this.wrap, el => el.child(div().absolute().left(0).right(rail + (splitView ? 0 : SCROLLBAR_WIDTH)).bottom(0).h(10).child(splitView
           ? h_flex().size_full()
             .child(this.splitBar("left", th)).child(div().w(SCROLLBAR_WIDTH).flex_none())
             .child(div().w(1).flex_none().h_full().bg(th.border))
             .child(this.splitBar("right", th)).child(div().w(SCROLLBAR_WIDTH).flex_none())
-          : Scrollbar.horizontal("diff-x").mode("always").viewport_from_layout().size_full()))
+          : Scrollbar.horizontal("diff-x").mode("always").viewport_from_layout().size_full())))
         .when(splitView, el => el.child(div().id("split-left-scrollbar").absolute().left(this.splitColumnWidth)
-          .top(0).bottom(10).w(SCROLLBAR_WIDTH).child(verticalBar())))
-        .child(div().id("diff-right-scrollbar").absolute().right(rail).top(0).bottom(10).w(SCROLLBAR_WIDTH).child(verticalBar()))
+          .top(0).bottom(bottom).w(SCROLLBAR_WIDTH).child(verticalBar())))
+        .child(div().id("diff-right-scrollbar").absolute().right(rail).top(0).bottom(bottom).w(SCROLLBAR_WIDTH).child(verticalBar()))
         .when(splitView, el => el.child(div().absolute().top(0).bottom(0).left(this.activeSide === "left" ? 0 : paneWidth + 1)
           .w(paneWidth).border_2().border_color(th.accent.slice(0, 7) + "88")))
         .when(rail > 0, el => el.child(this.minimap.render(th).absolute().top(3).right(1)))));
@@ -960,6 +1024,24 @@ export class Diff {
           .child(this.branchError ?? t("loadingBranches"))))));
   }
 
+  settingsMenu(th) {
+    const trigger = h_flex().id("diff-settings-trigger").size(28).flex_none().items_center().justify_center().rounded(5)
+      .cursor_pointer().tooltip(t("settings")).text_color(th.muted)
+      .when(this.settingsMenuOpen, el => el.bg(th.selected).text_color(th.foreground))
+      .hover(s => s.bg(th.hover).text_color(th.foreground)).child(icon("settings", 16));
+    return Popover.new("diff-settings").anchor("top_right").open(this.settingsMenuOpen)
+      .on_open_change((open, cx) => { this.settingsMenuOpen = open; cx.notify(); }).trigger(trigger)
+      .when(this.settingsMenuOpen, el => el.content(v_flex().w(156).p(4).rounded(6).border_1().border_color(th.border)
+        .bg(th.popover).shadow_sm()
+        .child(Checkbox.new("wrap-lines").checked(this.wrap).on_change((value, cx) => this.setWrap(value, cx))
+          .flex().items_center().gap(8).h(28).px(7).rounded(4).cursor_pointer().text_color(th.foreground)
+          .hover(s => s.bg(th.hover))
+          .child(div().size(14).flex_none().flex().items_center().justify_center().rounded(3)
+            .border_1().border_color(this.wrap ? th.solid : th.input).bg(this.wrap ? th.solid : th.background)
+            .when(this.wrap, el => el.child(icon("check", 11).text_color(th.solid_foreground))))
+          .child(t("wrapLines")))));
+  }
+
   render() {
     const th = theme();
     shared("2code.locale");
@@ -992,7 +1074,8 @@ export class Diff {
           .child(seg("context-full", t("fullFile"), this.fullFile, (_e, cx) => this.setContext(true, cx))))
         .child(h_flex().p(3).gap(2).rounded(7).bg(th.raised)
           .child(seg("v-unified", t("unified"), this.view === "unified", (_e, cx) => { this.setView("unified"); cx.notify(); }, "rows"))
-          .child(seg("v-split", t("split"), this.view === "split", (_e, cx) => { this.setView("split"); cx.notify(); }, "columns"))))
+          .child(seg("v-split", t("split"), this.view === "split", (_e, cx) => { this.setView("split"); cx.notify(); }, "columns")))
+        .child(this.settingsMenu(th)))
       .child(h_flex().flex_1().min_h(0)
         .child(v_flex().w(360).flex_none().h_full().border_r(1).border_color(th.border)
           .child(this.tab === "changes" ? this.changesList(th) : this.historyList(th)))

@@ -26,6 +26,7 @@ In **History**, choose a commit and then a file. Use the branch picker to inspec
 | Task | Controls |
 | --- | --- |
 | Compare versions | **Unified** for inline changes or **Split** for side-by-side views |
+| Wrap long lines | Open **Settings** (gear) → **Wrap lines**. Both **Split** columns wrap to their own width by default. Uncheck it to scroll horizontally |
 | Read surrounding code | **Full file**. Switch back with **Changes only** |
 | Jump to an edit | Click the minimap or drag to scroll |
 | Search a file | **Ctrl+F**, then **Enter** or **Shift+Enter**. In Split, click the column to search |

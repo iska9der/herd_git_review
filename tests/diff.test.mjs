@@ -456,6 +456,48 @@ function splitFixture() {
   return { diff, cx, clipboard, event };
 }
 
+for (const view of ["unified", "split"]) {
+  test(`${view} uses source columns for selection, caret and search across soft wraps`, () => {
+    const { diff, cx, jumps } = scrollFixture(view);
+    const split = view === "split";
+    const width = split ? 201 : 162; // Five code columns at eight pixels each.
+    Object.assign(diff, {
+      wrap: true, rows: [], split: [], offsetX: 0, activeSide: "right",
+      file: { status: "M" }, handle: { focus() {}, is_focused: () => true }
+    });
+    diff.measureViewport(width, 8, cx);
+    diff.setDiff({ lines: ["-old", "+abcdefghijkl", " next"] }, "open");
+    const first = split ? 0 : 1;
+    const event = (line, column) => {
+      const position = { x: (split ? 101 + 44 : 106) + column * 8, y: (first + line) * 20 + 10 };
+      return { position, local_position: position, bounds: { width, height: 100 }, pressed_button: "left" };
+    };
+    diff.startSelection(event(0, 3), cx);
+    diff.positionCaret(event(2, 1), cx);
+    const clipboard = [];
+    diff.copySelection({ write_to_clipboard: value => clipboard.push(value) });
+    assert.deepEqual(clipboard, ["defghijk"]);
+    diff.startSelection(event(1, 1), cx);
+    diff.positionCaret(event(1, 1), cx);
+    assert.equal(diff.findOrigin.column, 6);
+    diff.findOpen = true;
+    diff.findInput = { value: () => "ijkl" };
+    diff.find(cx, 1);
+    assert.deepEqual(jumps.at(-1), [first + 1, "center"]);
+    highlights.length = 0;
+    diff.diffBody({ accent: "#abcdef", ansi3: "#ffaa11" });
+    assert.deepEqual(highlights.map(h => h.slice(1, 3)), [[3, 5], [0, 2]]);
+    diff.setWrap(false, cx);
+    assert.equal(shared("git-review.wrap"), false);
+    assert.equal(diff.screenRows, diff.displayRows);
+    assert.deepEqual(jumps.at(-1), [first, "center"]);
+    diff.setWrap(true, cx);
+    assert.equal(diff.minimap.rowCount, first + 4);
+    diff.measureViewport(500, 8, cx);
+    assert.equal(diff.minimap.rowCount, first + 2);
+  });
+}
+
 for (const side of ["left", "right"]) {
   test(`Split highlights and copies only the ${side} column across shared and changed rows`, () => {
     const { diff, cx, clipboard, event } = splitFixture();

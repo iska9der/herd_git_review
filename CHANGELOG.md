@@ -4,6 +4,7 @@ Git Review started as a standalone adaptation of [AkaraChen’s 2code diff panel
 
 ## 2026-12-27
 
+- Added **Settings** → **Wrap lines** for **Unified** and **Split**. Each column wraps to its own width, and Git Review remembers your preference.
 - Replaced commit checkboxes with collapsible **Staged Changes** and **Changes** groups. Partially staged files show separate diffs and line counts in each group. You can stage or unstage a single file or the whole group.
 - **Commit** now uses the Git index. When the index is empty, **Stage All & Commit** requires confirmation. Discarding unstaged edits preserves the staged version.
 - **Changes** now refreshes one second after the last file change. Editing another file leaves the open diff in place. Remote repositories and folders that Herdr cannot watch refresh every 10 seconds.

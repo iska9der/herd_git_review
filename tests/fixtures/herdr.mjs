@@ -1,7 +1,7 @@
 import { mock } from "node:test";
 import { readFile } from "node:fs/promises";
 
-export let InputState, Input, TextareaState, Textarea, Popover, ScrollHandle, VirtualListScrollHandle, set_theme;
+export let InputState, Input, TextareaState, Textarea, Popover, Checkbox, ScrollHandle, VirtualListScrollHandle, set_theme;
 export let image, svg, theme, appHome, spaces, panes;
 export const readTextFile = path => readFile(path, "utf8");
 export class View {}
