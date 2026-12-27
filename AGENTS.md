@@ -31,7 +31,7 @@ After editing the mod, run `herdr-app check mods/git-review` to verify loading a
 - When changing how the review opens, test Ctrl+Shift+G and the Changes button if the `main-explorer` layout is available. Use a test repository when exercising commit, discard, or push.
 - Before finishing, run `git diff --check`. Report which checks passed and which UI interactions you could not verify.
 
-Document controls and user-facing behavior changes in the [README](README.md).
+Keep the [README](README.md) focused on installation, everyday tasks and essential controls. Update it when those instructions change. Record notable user-facing changes in the [changelog](CHANGELOG.md), grouped by date with the newest first. Combine related changes and skip internal refactors and routine maintenance.
 
 The [recipe](RECIPE.md) is the catalog entry for people deciding whether to install Git Review. Keep it to a brief overview, a preview, basic setup, and credit to the original author. Update it only when one of those details changes.
 
